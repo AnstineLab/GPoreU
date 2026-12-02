@@ -326,7 +326,8 @@ def run_one(cif_path, cfg, verbose=False):
     torch.manual_seed(cfg['seed'])
 
     t0 = time.perf_counter()
-    data = util.prepare_input(str(cif_path), cfg['grid_spacing'])
+    data = util.prepare_input(str(cif_path), cfg['grid_spacing'],
+                              auto_supercell=cfg.get('auto_supercell', True))
 
     # apply configurable knobs
     data['psd_cycles'] = torch.tensor([int(cfg['psd_cycles'])],

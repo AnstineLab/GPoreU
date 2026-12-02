@@ -416,15 +416,40 @@ def replicate_structure(coord, numbers, types, charges, cell, replicate):
     return coord_t, numbers_t, types_t, charges_t, cell_t
 
 
-def prepare_input(fname, spacing): 
+def prepare_input(fname, spacing, auto_supercell=True): 
 
     """Read a CIF and build the complete pipeline input dict: structure
         tensors, analysis grid, force-field parameters and probe constants.
+
+        With ``auto_supercell`` (default), lattice directions whose
+        perpendicular width falls below the largest probe--framework
+        contact diameter are replicated before anything else is built, so
+        every downstream stage sees a minimum-image-valid cell.
     """
 
 
     # Read the CIF structure.
     coord, numbers, types, charges, cell = read_cif(fname)
+
+    # Auto-supercell: replicate cell axes that are too narrow for the
+    # minimum-image machinery (see auto_supercell_counts).
+    replicate = (1, 1, 1)
+    supercell_tau = None
+    supercell_widths = None
+    if auto_supercell:
+        _uff = force_fields.UFF()
+        _sigmas, _ = _uff(torch.tensor([int(n) for n in numbers],
+                                       dtype=torch.long))
+        atom_sigma_max = float(_sigmas.max())
+        replicate, tau, widths = auto_supercell_counts(cell, atom_sigma_max)
+        if max(replicate) > 1:
+            prof.vprint(f"auto-supercell: min width {float(min(widths)):.2f}"
+                        f" A < tau {tau:.2f} A -> replicating "
+                        f"{replicate[0]}x{replicate[1]}x{replicate[2]}")
+            coord, numbers, types, charges, cell = replicate_structure(
+                coord, numbers, types, charges, cell, replicate)
+            supercell_tau = tau
+            supercell_widths = widths
 
     # Convert structure info to tensors.
     coord   = torch.tensor(coord   , device='cuda', dtype=torch.float32)
@@ -485,7 +510,13 @@ def prepare_input(fname, spacing):
                   probe_sigma  =  probe_sigma, # DEFAULT SETTING
                   probe_epsilon=probe_epsilon, # DEFAULT SETTING
                   grid_spacing = spacing, # GRID
-                  wall_thickness= wall_thickness )    
+                  wall_thickness= wall_thickness,
+                  replicate    = replicate ) # SUPERCELL
+
+    if supercell_tau is not None:
+        _input['supercell_tau'] = supercell_tau
+        _input['supercell_widths'] = supercell_widths
+    
     return _input
 
 

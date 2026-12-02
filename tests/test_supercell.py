@@ -94,3 +94,63 @@ def test_replicate_structure_identity():
     assert t2 == ['Al']
     assert list(q2) == [0.5]
     assert np.allclose(cell2, cell)
+
+
+# ---------------------------------------------------------------------------
+# prepare_input integration (needs CUDA).
+# ---------------------------------------------------------------------------
+
+torch = pytest.importorskip('torch')
+
+if not torch.cuda.is_available():
+    pytest.skip('CUDA GPU required', allow_module_level=True)
+
+from gporeu.utils.structure import prepare_input  # noqa: E402
+
+
+TINY_CIF = """data_test
+_cell_length_a 6.0
+_cell_length_b 6.0
+_cell_length_c 6.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+_symmetry_space_group_name_H-M 'P 1'
+loop_
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Cu 0.1 0.1 0.1
+Cu 0.6 0.2 0.3
+O  0.4 0.5 0.9
+"""
+
+
+def _write_cif(tmp_path, length):
+    text = TINY_CIF.replace('6.0\n', f'{length:.1f}\n', 3)
+    cif = tmp_path / 'tiny.cif'
+    cif.write_text(text)
+    return str(cif)
+
+
+def test_prepare_input_tiny_cell_replicates(tmp_path):
+    cif = _write_cif(tmp_path, 6.0)
+    data = prepare_input(cif, 0.5)
+    # tau = sigma_O(3.118) + 3.73 = 6.848 > 6.0 in every direction.
+    assert tuple(data['replicate']) == (2, 2, 2)
+    assert float(data['volume']) == pytest.approx(216.0 * 8)
+    assert data['coord'].shape == (3 * 8, 3)
+    assert float(data['supercell_tau']) == pytest.approx(6.848, abs=1e-3)
+    off = prepare_input(cif, 0.5, auto_supercell=False)
+    assert tuple(off['replicate']) == (1, 1, 1)
+    assert float(off['volume']) == pytest.approx(216.0)
+    assert 'supercell_tau' not in off
+
+
+def test_prepare_input_no_op_on_healthy_cell(tmp_path):
+    cif = _write_cif(tmp_path, 25.0)
+    data = prepare_input(cif, 1.0)
+    assert tuple(data['replicate']) == (1, 1, 1)
+    assert float(data['volume']) == pytest.approx(25.0 ** 3)
+    assert 'supercell_widths' not in data
