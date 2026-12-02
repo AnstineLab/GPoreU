@@ -7,6 +7,7 @@ force-field and probe constants into the dict consumed by every pipeline
 stage.
 """
 
+import itertools
 import math
 import torch
 from . import force_fields
@@ -350,6 +351,70 @@ def init_grid(cell, coord, spacing):
     grid = (grid @ cell.unsqueeze(0)).view(-1,3)
     trials=int(coord.shape[0]*512)
     return grid, nx+1, ny+1, nz+1,trials
+
+def cell_widths(cell):
+
+    """Perpendicular interplanar widths (A) of the cell, one per lattice
+        direction: w1 = V / |b x c| and cyclic, with a, b, c the cell rows.
+        These are the narrow directions of a skewed cell, where side lengths
+        alone can be deceptively generous.
+    """
+
+
+    c = np.asarray(cell, dtype=np.float64)
+    a, b, cc = c[0], c[1], c[2]
+    vol = abs(np.linalg.det(c))
+    return np.array([vol / np.linalg.norm(np.cross(b, cc)),
+                     vol / np.linalg.norm(np.cross(cc, a)),
+                     vol / np.linalg.norm(np.cross(a, b))])
+
+
+def auto_supercell_counts(cell, atom_sigma_max, max_probe_sigma=3.73):
+
+    """Deterministic per-axis replication counts for minimum-image safety.
+
+    Every stage measures distances to nearest periodic images; when a cell
+    is narrower than the largest probe--framework contact diameter it can
+    demand, tau = atom_sigma_max + max_probe_sigma, a point's wrapped image
+    distance aliases against the cell's own repeats and free-volume style
+    quantities inflate. Axes below tau are replicated n_i = ceil(tau / w_i)
+    times. Returns (replicate, tau, widths).
+    """
+
+
+    widths = cell_widths(cell)
+    tau = float(atom_sigma_max) + float(max_probe_sigma)
+    # The epsilon keeps a width equal to tau (floating-point) from paying
+    # for a replication it does not need.
+    replicate = tuple(max(1, int(math.ceil(tau / w - 1e-12))) for w in widths)
+    return replicate, tau, widths
+
+
+def replicate_structure(coord, numbers, types, charges, cell, replicate):
+
+    """Tile the structure over the integer replication counts; cartesian
+        coordinates repeat with shifts i*a + j*b + k*c in itertools.product
+        order and the cell rows scale by n_i. All returned quantities stay
+        index-aligned with the tiled coordinates.
+    """
+
+
+    n1, n2, n3 = (int(n) for n in replicate)
+    cell = np.asarray(cell, dtype=np.float64)
+    coord = np.asarray(coord, dtype=np.float64)
+    if (n1, n2, n3) == (1, 1, 1):
+        return (coord, np.asarray(numbers), list(types),
+                np.asarray(charges, dtype=np.float64), cell)
+    shifts = [i * cell[0] + j * cell[1] + k * cell[2]
+              for i, j, k in itertools.product(range(n1), range(n2),
+                                               range(n3))]
+    coord_t = np.concatenate([coord + s for s in shifts])
+    numbers_t = np.tile(np.asarray(numbers), len(shifts))
+    charges_t = np.tile(np.asarray(charges, dtype=np.float64), len(shifts))
+    types_t = list(types) * len(shifts)
+    cell_t = cell * np.array([n1, n2, n3], dtype=np.float64)[:, None]
+    return coord_t, numbers_t, types_t, charges_t, cell_t
+
 
 def prepare_input(fname, spacing): 
 
