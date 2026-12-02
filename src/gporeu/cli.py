@@ -260,6 +260,7 @@ def plan_steps(method_names):
 DEFAULT_CONFIG = {
     'methods': DEFAULT_METHODS,
     'grid_spacing': 0.4,
+    'auto_supercell': True,
     'seed': 0,
     'probes': {},                    # optional overrides, see example JSON
     'psd_cycles': 10000,
@@ -402,6 +403,12 @@ def format_summary(data, cif_path, cfg, requested, steps, timings):
              f'alpha={al:.2f} beta={be:.2f} gamma={ga:.2f}')
     L.append(f'  cell volume      : {vol:.1f} A^3     '
              f'density: {dens:.3f} g/cm^3')
+    rep = tuple(int(n) for n in data.get('replicate', (1, 1, 1)))
+    if rep != (1, 1, 1):
+        widths = data['supercell_widths']
+        L.append(f'  auto-supercell   : {rep[0]}x{rep[1]}x{rep[2]} '
+                 f'(min width {float(min(widths)):.2f} < tau '
+                 f'{float(data["supercell_tau"]):.2f} A)')
     L.append(f'  grid             : {int(data["nx"])} x {int(data["ny"])} x '
              f'{int(data["nz"])} @ {cfg["grid_spacing"]:.3f} A '
              f'({grid_pts} points)')
@@ -704,6 +711,10 @@ def main(argv=None):
                     help='grid spacing in A (overrides config; default 0.4)')
     ap.add_argument('-s', '--seed', type=int, default=None,
                     help='RNG seed (overrides config; default 0)')
+    ap.add_argument('--no-auto-supercell', dest='auto_supercell',
+                    action='store_false', default=None,
+                    help='do not auto-replicate cells narrower than the '
+                         'probe contact diameter')
     ap.add_argument('--save-grids', action='store_true',
                     help='also write NAME.grid with grid property arrays')
     ap.add_argument('--save-xyz', action='store_true',
@@ -753,6 +764,8 @@ def main(argv=None):
         cfg['grid_spacing'] = args.grid_spacing
     if args.seed is not None:
         cfg['seed'] = args.seed
+    if args.auto_supercell is False:
+        cfg['auto_supercell'] = False
     if args.save_grids:
         cfg['output']['save_grids'] = True
     if args.save_xyz:

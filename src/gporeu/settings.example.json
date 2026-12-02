@@ -6,6 +6,8 @@
   "_methods": "selectable set: gporeu --list-methods. Dependencies are added automatically (e.g. energy_histogram pulls in the CH4 energy grid and the grids). Aliases: psd, sa, network, energy, ehist.",
 
   "grid_spacing": 0.4,
+  "auto_supercell": true,
+  "_auto_supercell": "replicate lattice axes narrower than max(sigma_atom) + max(probe sigma) before analysis so minimum-image distances are faithful; the count per axis is ceil(tau / width). Set false to keep the input cell exactly as given.",
   "seed": 0,
 
   "probes": {},

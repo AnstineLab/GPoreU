@@ -154,3 +154,36 @@ def test_prepare_input_no_op_on_healthy_cell(tmp_path):
     assert tuple(data['replicate']) == (1, 1, 1)
     assert float(data['volume']) == pytest.approx(25.0 ** 3)
     assert 'supercell_widths' not in data
+
+
+# ---------------------------------------------------------------------------
+# CLI / config surface.
+# ---------------------------------------------------------------------------
+
+from gporeu.cli import DEFAULT_CONFIG, main  # noqa: E402
+
+
+def test_default_config_has_auto_supercell():
+    assert DEFAULT_CONFIG['auto_supercell'] is True
+
+
+def _atoms_line(text):
+    return next(l for l in text.splitlines()
+                if l.strip().startswith('atoms'))
+
+
+def test_cli_flag_sets_config(tmp_path, capsys):
+    cif = _write_cif(tmp_path, 6.0)
+    out = tmp_path / 'off'
+    rc = main([cif, '--no-auto-supercell', '-o', str(out)])
+    assert rc == 0
+    text = (out / 'tiny.summary').read_text()
+    assert 'auto-supercell' not in text
+    assert _atoms_line(text).rstrip().endswith(': 3')
+
+    out2 = tmp_path / 'on'
+    rc = main([cif, '-o', str(out2)])
+    assert rc == 0
+    text2 = (out2 / 'tiny.summary').read_text()
+    assert 'auto-supercell   : 2x2x2' in text2
+    assert _atoms_line(text2).rstrip().endswith(': 24')
