@@ -64,6 +64,31 @@ Grid arrays include: grid points, geo/He/N2 occupancies and access masks,
 free-radius field, probe LJ energies, pore labels, pore-out field, CH4
 energy/gradient fields when computed.
 
+### Cell validity: automatic supercell (default on, `--no-auto-supercell`)
+
+Every stage measures distances to nearest periodic images by minimum image,
+which is exact only below half a perpendicular cell width. Two rules keep the
+analysed cell inside that guarantee, both reported in `NAME.summary`:
+
+* **rule 2a (before the run):** axes whose perpendicular width `w_i` falls
+  below `T = kappa_mi * (r_N2 + sigma_max/2)` (default `kappa_mi = 2.4`,
+  `r_N2 = 1.82` A: the nitrogen probe reach, doubled because exactness holds
+  only to half a width, plus 20 % margin) are replicated `ceil(T / w_i)`
+  times. Calibration: measured-broken structures sit at width/reach ratios
+  <= 2.0, verified-clean ones at >= 3.1, so healthy cells never replicate.
+* **rule 2b (after the first pass):** the LCD is trustworthy only while every
+  width covers it; if `LCD * lcd_margin` (default 1.1) exceeds an axis, that
+  cell is replicated by the per-axis minimum and the pipeline reruns, bounded
+  to 3 rounds and 64 cells — a capped structure reports the last valid cell
+  with an `lcd-supercell warning` note (its LCD is then a lower bound).
+
+```
+  auto-supercell   : 2x2x2 (min width 7.36 < threshold T 8.47 A)
+  lcd-supercell    : 4x4x4 (LCD 10.02 A needs widths >= 11.0 A)
+```
+
+`kappa_mi` and `lcd_margin` are settings keys (see `--init-config`).
+
 ### Methods and automatic dependency resolution
 
 User-facing methods are backed by pipeline steps; each method pulls in

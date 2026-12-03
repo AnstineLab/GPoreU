@@ -7,7 +7,11 @@
 
   "grid_spacing": 0.4,
   "auto_supercell": true,
-  "_auto_supercell": "replicate lattice axes narrower than max(sigma_atom) + max(probe sigma) before analysis so minimum-image distances are faithful; the count per axis is ceil(tau / width). Set false to keep the input cell exactly as given.",
+  "_auto_supercell": "cell validity, two rules. 2a: replicate lattice axes whose perpendicular width is below kappa_mi*(nitrogen probe radius 1.82 + max(sigma_atom)/2) before analysis, so minimum-image distances are faithful everywhere a probe reaches (per-axis count ceil(T/width)). 2b: if the computed LCD exceeds the used cell's trust range (margin lcd_margin), replicate the deficient axes and rerun, bounded to 3 rounds / 64 cells. Set false to keep the input cell exactly as given.",
+  "kappa_mi": 2.4,
+  "_kappa_mi": "rule-2a margin constant: factor 2 (minimum image is exact only below half a cell width, while the FFV consumes a full probe reach) plus 20%; measured-broken cells sit at width/reach <= 2.0, verified-clean ones at >= 3.1.",
+  "lcd_margin": 1.1,
+  "_lcd_margin": "rule-2b: require every final cell width >= lcd_margin * LCD before trusting the reported LCD.",
   "seed": 0,
 
   "probes": {},
