@@ -476,12 +476,20 @@ def format_summary(data, cif_path, cfg, requested, steps, timings):
              f'alpha={al:.2f} beta={be:.2f} gamma={ga:.2f}')
     L.append(f'  cell volume      : {vol:.1f} A^3     '
              f'density: {dens:.3f} g/cm^3')
-    rep = tuple(int(n) for n in data.get('replicate', (1, 1, 1)))
-    if rep != (1, 1, 1):
+    auto = tuple(int(n) for n in data.get('auto_replicate',
+                                          data.get('replicate', (1, 1, 1))))
+    if auto != (1, 1, 1):
         widths = data['supercell_widths']
-        L.append(f'  auto-supercell   : {rep[0]}x{rep[1]}x{rep[2]} '
-                 f'(min width {float(min(widths)):.2f} < tau '
+        L.append(f'  auto-supercell   : {auto[0]}x{auto[1]}x{auto[2]} '
+                 f'(min width {float(min(widths)):.2f} < threshold T '
                  f'{float(data["supercell_tau"]):.2f} A)')
+    lcd_rep = tuple(int(n) for n in data.get('lcd_supercell_replicate',
+                                             (1, 1, 1)))
+    if lcd_rep != (1, 1, 1) and lcd_rep != auto and 'lcd' in data:
+        edge = float(cfg.get('lcd_margin', 1.1)) * float(data['lcd'])
+        L.append(f'  lcd-supercell    : {lcd_rep[0]}x{lcd_rep[1]}x'
+                 f'{lcd_rep[2]} (LCD {float(data["lcd"]):.2f} A needs '
+                 f'widths >= {edge:.1f} A)')
     L.append(f'  grid             : {int(data["nx"])} x {int(data["ny"])} x '
              f'{int(data["nz"])} @ {cfg["grid_spacing"]:.3f} A '
              f'({grid_pts} points)')

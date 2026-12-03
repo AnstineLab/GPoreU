@@ -204,3 +204,61 @@ def test_no_auto_supercell_disables_lcd_iteration(tmp_path, capsys):
     assert 'lcd_supercell_replicate' not in data
     out = capsys.readouterr().out
     assert 'lcd-supercell warning' not in out
+
+
+# ---------------------------------------------------------------------------
+# Summary lines for the two replication rules (Task 4).
+# ---------------------------------------------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+from gporeu.cli import format_summary  # noqa: E402
+
+_TINY_CIF = """data_test
+_cell_length_a 5.0
+_cell_length_b 5.0
+_cell_length_c 5.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+_symmetry_space_group_name_H-M 'P 1'
+loop_
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Cu 0.1 0.1 0.1
+Cu 0.6 0.2 0.3
+O  0.4 0.5 0.9
+"""
+
+
+def _summary_data(tmp_path):
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg['methods'] = ['porosity']
+    cfg['grid_spacing'] = 1.0
+    cfg['output']['outdir'] = str(tmp_path)
+    cif = tmp_path / 'tiny.cif'
+    cif.write_text(_TINY_CIF)
+    data, steps, _why, timings = run_one(str(cif), cfg)
+    return data, cfg, cif, steps, timings
+
+
+def _fmt(tmp_path, **override):
+    data, cfg, cif, steps, timings = _summary_data(tmp_path)
+    data.update(override)
+    return format_summary(data, Path(cif), cfg, ['porosity'], steps, timings)
+
+
+def test_summary_shows_both_replication_lines(tmp_path):
+    text = _fmt(tmp_path, lcd_supercell_replicate=(4, 4, 2),
+                supercell_tau=8.109, lcd=9.9)
+    # rule-2a line: the RECORDED auto tuple (real run: (2,2,2), T=8.11).
+    assert 'auto-supercell   : 2x2x2' in text
+    assert 'lcd-supercell    : 4x4x2' in text
+
+
+def test_summary_omits_lcd_line_when_inert(tmp_path):
+    text = _fmt(tmp_path)
+    assert 'auto-supercell   : 2x2x2' in text
+    assert 'lcd-supercell' not in text
