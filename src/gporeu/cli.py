@@ -261,6 +261,8 @@ DEFAULT_CONFIG = {
     'methods': DEFAULT_METHODS,
     'grid_spacing': 0.4,
     'auto_supercell': True,
+    'kappa_mi': 2.4,                 # minimum-image validity margin (spec v2)
+    'lcd_margin': 1.1,               # LCD iteration margin (spec v2 §2b)
     'seed': 0,
     'probes': {},                    # optional overrides, see example JSON
     'psd_cycles': 10000,
@@ -313,14 +315,44 @@ PROBE_KEYS = {                     # config name -> data dict key
 # Per-structure run
 # ---------------------------------------------------------------------------
 
-def run_one(cif_path, cfg, verbose=False):
+MAX_LCD_ROUNDS = 3                 # spec v2 §2b: replicate-and-rerun bound
+MAX_LCD_CELLS = 64                 # hard bound on the final replicate product
 
-    """Run the auto-resolved pipeline on one CIF file.
 
-        Returns (data, steps, why, timings): the populated pipeline dict,
-        the executed step order, the per-step dependency explanation, and
-        per-step wall times in seconds.
+def _lcd_next_replicate(widths0, lcd, margin, current, cap=MAX_LCD_CELLS):
+
+    """Next forced replication for the LCD validity check, or None to stop.
+
+    The LCD is a cavity diameter read off a minimum-image distance field,
+    so it is trustworthy only while every cell width covers it (the
+    exactness radius is half a width; the requirement is therefore w_i >=
+    margin * LCD on the FINAL cell, with w_i = width0_i * n_i). Returns the
+    per-axis minimum multipliers from the base widths, never shrinking the
+    current used replication (auto ∘ forced, passed as ``current``); None
+    means satisfied (or the cap refuses: a capped structure keeps the last
+    valid cell).
     """
+
+
+    from .utils import prof
+    need = tuple(max(int(math.ceil(float(margin) * float(lcd) / float(w)
+                                    - 1e-12)), 1)
+                 for w in widths0)
+    cur = tuple(current) if current else (1, 1, 1)
+    nxt = tuple(max(n, c) for n, c in zip(need, cur))
+    if nxt == cur:
+        return None
+    if nxt[0] * nxt[1] * nxt[2] > int(cap):
+        prof.vprint(f"lcd-supercell warning: LCD {float(lcd):.2f} A would "
+                    f"need replicate {nxt[0]}x{nxt[1]}x{nxt[2]} (> cap "
+                    f"{int(cap)} cells); reporting the last valid cell")
+        return None
+    return nxt
+
+
+def _execute(cif_path, cfg, forced_replicate=None, verbose=False):
+
+    """Prepare and run the auto-resolved pipeline once on one CIF file."""
 
     import torch
     from .utils import structure as util
@@ -328,7 +360,9 @@ def run_one(cif_path, cfg, verbose=False):
 
     t0 = time.perf_counter()
     data = util.prepare_input(str(cif_path), cfg['grid_spacing'],
-                              auto_supercell=cfg.get('auto_supercell', True))
+                              auto_supercell=cfg.get('auto_supercell', True),
+                              forced_replicate=forced_replicate,
+                              kappa_mi=float(cfg.get('kappa_mi', 2.4)))
 
     # apply configurable knobs
     data['psd_cycles'] = torch.tensor([int(cfg['psd_cycles'])],
@@ -356,6 +390,45 @@ def run_one(cif_path, cfg, verbose=False):
         torch.cuda.synchronize()
         timings[s] = (time.perf_counter() - t) * 1e3
 
+    return data, steps, why, timings
+
+
+def run_one(cif_path, cfg, verbose=False):
+
+    """Run the auto-resolved pipeline on one CIF file.
+
+        Rule 2a (cell validity before preparation) lives in prepare_input;
+        here it is followed by rule 2b: if the computed LCD exceeds the
+        cell's own minimum-image trust range, the cell is replicated and
+        the pipeline rerun, bounded to MAX_LCD_ROUNDS rounds of growth with
+        at most MAX_LCD_CELLS cells. ``--no-auto-supercell`` disables both.
+
+        Returns (data, steps, why, timings): the populated pipeline dict,
+        the executed step order, the per-step dependency explanation, and
+        per-step wall times in seconds (the final pass).
+    """
+
+    from .utils import prof
+    forced = None
+    for round_i in range(MAX_LCD_ROUNDS + 1):
+        data, steps, why, timings = _execute(cif_path, cfg, forced,
+                                             verbose=verbose)
+        if not cfg.get('auto_supercell', True) or 'lcd' not in data:
+            break
+        nxt = _lcd_next_replicate(data['cell_widths0'], float(data['lcd']),
+                                  float(cfg.get('lcd_margin', 1.1)),
+                                  tuple(data['replicate']))
+        if nxt is None:
+            break                      # satisfied
+        if round_i == MAX_LCD_ROUNDS:
+            prof.vprint("lcd-supercell warning: LCD still exceeds the "
+                        f"cell trust range after {MAX_LCD_ROUNDS} rounds "
+                        f"(replication stopped at {forced[0]}x{forced[1]}x"
+                        f"{forced[2]}); the reported LCD is a lower bound")
+            break
+        forced = nxt                   # totals; prepare composes by max
+    if forced is not None and forced != tuple(data['auto_replicate']):
+        data['lcd_supercell_replicate'] = tuple(forced)
     return data, steps, why, timings
 
 

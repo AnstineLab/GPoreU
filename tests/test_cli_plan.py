@@ -97,3 +97,110 @@ def test_load_config_ignores_comment_keys(tmp_path):
     assert '_note' not in cfg
     assert cfg['grid_spacing'] == 0.6
     assert cfg['methods'] == DEFAULT_CONFIG['methods']
+
+
+# ---------------------------------------------------------------------------
+# Minimum-image validity knobs and the LCD iteration decision (Task 3).
+# ---------------------------------------------------------------------------
+
+from gporeu.cli import MAX_LCD_CELLS, _lcd_next_replicate  # noqa: E402
+
+
+def test_default_config_has_validity_knobs():
+    assert DEFAULT_CONFIG['kappa_mi'] == 2.4
+    assert DEFAULT_CONFIG['lcd_margin'] == 1.1
+
+
+def test_load_config_overrides_kappa(tmp_path):
+    p = tmp_path / 's.json'
+    p.write_text('{"kappa_mi": 1.0}')
+    cfg = load_config(p)
+    assert cfg['kappa_mi'] == 1.0
+    assert cfg['lcd_margin'] == DEFAULT_CONFIG['lcd_margin']
+
+
+def test_lcd_next_replicate_minimal():
+    # Base widths 7.36 (YEFNEC), inflated 1x1 LCD 12.2 -> smallest
+    # per-axis multipliers covering 1.1 * LCD: ceil(13.42 / 7.36) = 2.
+    assert _lcd_next_replicate([7.36] * 3, 12.2, 1.1, None) == (2, 2, 2)
+
+
+def test_lcd_next_replicate_satisfied_is_none():
+    # 2x2x2 YEFNEC: converged LCD 7.0 vs widths 18.04 -> inert.
+    assert _lcd_next_replicate([18.04] * 3, 7.0, 1.1, None) is None
+
+
+def test_lcd_next_replicate_never_shrinks():
+    nxt = _lcd_next_replicate([10., 4., 4.], 12.5, 1.1, (1, 2, 2))
+    assert nxt == (2, 4, 4)
+
+
+def test_lcd_next_replicate_cap(monkeypatch, capsys):
+    from gporeu.utils import prof
+    monkeypatch.setattr(prof, '_VERBOSE', True)
+    # 3.0 A base, LCD 30 A: need 11^3 = 1331 cells > cap -> refuse + warn.
+    assert _lcd_next_replicate([3.] * 3, 30.0, 1.1, None,
+                               cap=MAX_LCD_CELLS) is None
+    assert 'lcd-supercell warning' in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# End-to-end LCD iteration (GPU, uses the YEFNEC pacman fixture).
+# ---------------------------------------------------------------------------
+
+import copy  # noqa: E402
+import os  # noqa: E402
+
+_torch = pytest.importorskip('torch')
+if not _torch.cuda.is_available():
+    pytest.skip('CUDA GPU required', allow_module_level=True)
+
+from gporeu.cli import run_one  # noqa: E402
+
+_YEFNEC = os.path.join(os.environ.get('GPOREU_TEST_CIF_DIR') or '',
+                       'YEFNEC.cif')
+
+
+@pytest.mark.skipif(not os.path.exists(_YEFNEC), reason='YEFNEC.cif fixture')
+def test_lcd_iteration_inert_on_rule2a_fixed_cell(tmp_path):
+    # YEFNEC: rule 2a fires (2,2,2); the used widths then already cover
+    # 1.1 x LCD -> rule 2b must stay inert on top of a fixed cell.
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg['methods'] = ['porosity', 'ffv', 'pld']
+    cfg['grid_spacing'] = 0.2
+    cfg['output']['outdir'] = str(tmp_path)
+    data, *_ = run_one(_YEFNEC, cfg)
+    assert tuple(data['auto_replicate']) == (2, 2, 2)
+    assert data.get('lcd_supercell_replicate', (1, 1, 1)) == (1, 1, 1)
+    assert float(data['ffv']) == pytest.approx(0.694, abs=0.01)
+
+
+@pytest.mark.skipif(not os.path.exists(_YEFNEC), reason='YEFNEC.cif fixture')
+def test_lcd_iteration_fires_when_rule2a_neutralised(tmp_path, capsys):
+    # kappa_mi=1.0 turns rule 2a inert at 0.5 A spacing; the inflated 1x1
+    # LCD (~12 A) must drive the post-pass replication.
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg['methods'] = ['porosity', 'ffv', 'pld']
+    cfg['grid_spacing'] = 0.5
+    cfg['kappa_mi'] = 1.0
+    cfg['output']['outdir'] = str(tmp_path)
+    data, *_ = run_one(_YEFNEC, cfg)
+    assert tuple(data['auto_replicate']) == (1, 1, 1)
+    rep = data['lcd_supercell_replicate']
+    assert rep[0] * rep[1] * rep[2] > 1
+
+
+@pytest.mark.skipif(not os.path.exists(_YEFNEC), reason='YEFNEC.cif fixture')
+def test_no_auto_supercell_disables_lcd_iteration(tmp_path, capsys):
+    # Review Focus 3: one switch governs both rules; with the feature off,
+    # no forced replication is recorded and no warning is emitted.
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg['methods'] = ['porosity', 'ffv', 'pld']
+    cfg['grid_spacing'] = 0.5
+    cfg['kappa_mi'] = 1.0
+    cfg['auto_supercell'] = False
+    cfg['output']['outdir'] = str(tmp_path)
+    data, *_ = run_one(_YEFNEC, cfg)
+    assert 'lcd_supercell_replicate' not in data
+    out = capsys.readouterr().out
+    assert 'lcd-supercell warning' not in out
