@@ -194,6 +194,32 @@ def test_prepare_input_no_op_on_healthy_cell(tmp_path):
     assert 'supercell_widths' not in data
 
 
+def test_prepare_input_forced_replicate(tmp_path):
+    # Thin cell: rule 2a alone replicates (2,2,2); forced (4,1,1) raises the
+    # final replication to elementwise max, (4,2,2), and is recorded verbatim.
+    cif = _write_cif(tmp_path, 5.0)
+    plain = prepare_input(cif, 0.5)
+    assert tuple(plain['auto_replicate']) == (2, 2, 2)
+    assert tuple(plain['forced_replicate']) == (1, 1, 1)
+    assert tuple(plain['replicate']) == (2, 2, 2)
+    assert plain['coord'].shape == (3 * 8, 3)
+    assert np.allclose(plain['cell_widths0'], 5.0)
+    assert plain['used_widths'][0] == pytest.approx(10.0, rel=1e-5)
+
+    forced = prepare_input(cif, 0.5, forced_replicate=(4, 1, 1))
+    assert tuple(forced['forced_replicate']) == (4, 1, 1)
+    assert tuple(forced['replicate']) == (4, 2, 2)
+    assert forced['coord'].shape == (3 * 16, 3)
+    assert forced['used_widths'][0] == pytest.approx(20.0, rel=1e-5)
+
+    off = prepare_input(cif, 0.5, auto_supercell=False,
+                        forced_replicate=(1, 1, 1))
+    assert tuple(off['replicate']) == (1, 1, 1)
+    assert off['coord'].shape == (3, 3)
+    assert tuple(off['auto_replicate']) == (1, 1, 1)
+    assert 'supercell_tau' not in off
+
+
 # ---------------------------------------------------------------------------
 # CLI / config surface.
 # ---------------------------------------------------------------------------

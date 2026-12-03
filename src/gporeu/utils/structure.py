@@ -423,23 +423,33 @@ def replicate_structure(coord, numbers, types, charges, cell, replicate):
     return coord_t, numbers_t, types_t, charges_t, cell_t
 
 
-def prepare_input(fname, spacing, auto_supercell=True): 
+def prepare_input(fname, spacing, auto_supercell=True, forced_replicate=None,
+                  kappa_mi=2.4): 
 
     """Read a CIF and build the complete pipeline input dict: structure
         tensors, analysis grid, force-field parameters and probe constants.
 
         With ``auto_supercell`` (default), lattice directions whose
-        perpendicular width falls below the largest probe--framework
-        contact diameter are replicated before anything else is built, so
-        every downstream stage sees a minimum-image-valid cell.
+        perpendicular width falls below the minimum-image validity
+        threshold of auto_supercell_counts are replicated before anything
+        else is built, so every downstream stage sees a valid cell.
+
+        ``forced_replicate`` (3 integers, per axis, of the ORIGINAL cell,
+        e.g. from the CLI's LCD validity iteration) composes with the auto
+        rule as an elementwise maximum; ``None`` is inert. Recorded in the
+        result: ``replicate`` (final), ``auto_replicate``,
+        ``forced_replicate``, ``cell_widths0`` (base cell widths) and
+        ``used_widths`` (final cell widths).
     """
 
 
     # Read the CIF structure.
     coord, numbers, types, charges, cell = read_cif(fname)
+    cell_widths0 = cell_widths(cell)
 
     # Auto-supercell: replicate cell axes that are too narrow for the
     # minimum-image machinery (see auto_supercell_counts).
+    auto_replicate = (1, 1, 1)
     replicate = (1, 1, 1)
     supercell_tau = None
     supercell_widths = None
@@ -448,15 +458,27 @@ def prepare_input(fname, spacing, auto_supercell=True):
         _sigmas, _ = _uff(torch.tensor([int(n) for n in numbers],
                                        dtype=torch.long))
         atom_sigma_max = float(_sigmas.max())
-        replicate, tau, widths = auto_supercell_counts(cell, atom_sigma_max)
-        if max(replicate) > 1:
-            prof.vprint(f"auto-supercell: min width {float(min(widths)):.2f}"
-                        f" A < threshold T {tau:.2f} A -> replicating "
-                        f"{replicate[0]}x{replicate[1]}x{replicate[2]}")
-            coord, numbers, types, charges, cell = replicate_structure(
-                coord, numbers, types, charges, cell, replicate)
+        auto_replicate, tau, widths = auto_supercell_counts(
+            cell, atom_sigma_max, kappa_mi=kappa_mi)
+        replicate = auto_replicate
+        if max(auto_replicate) > 1:
             supercell_tau = tau
             supercell_widths = widths
+
+    # Compose the forced replication (from the CLI's LCD validity check):
+    # one tiling of the base cell by the elementwise maximum, so the final
+    # cell is the smallest that satisfies both rules.
+    forced = tuple(int(f) for f in (forced_replicate or (1, 1, 1)))
+    replicate = tuple(max(r, f) for r, f in zip(replicate, forced))
+    if max(replicate) > 1:
+        if supercell_tau is not None:
+            prof.vprint(f"auto-supercell: min width "
+                        f"{float(min(widths)):.2f}"
+                        f" A < threshold T {supercell_tau:.2f} A -> "
+                        f"replicating "
+                        f"{replicate[0]}x{replicate[1]}x{replicate[2]}")
+        coord, numbers, types, charges, cell = replicate_structure(
+            coord, numbers, types, charges, cell, replicate)
 
     # Convert structure info to tensors.
     coord   = torch.tensor(coord   , device='cuda', dtype=torch.float32)
@@ -523,6 +545,11 @@ def prepare_input(fname, spacing, auto_supercell=True):
     if supercell_tau is not None:
         _input['supercell_tau'] = supercell_tau
         _input['supercell_widths'] = supercell_widths
+    _input['auto_replicate'] = auto_replicate
+    _input['forced_replicate'] = forced
+    _input['cell_widths0'] = cell_widths0
+    # Replicating axis i by n scales that perpendicular width by n exactly.
+    _input['used_widths'] = cell_widths0 * np.asarray(replicate, dtype=float)
     
     return _input
 
