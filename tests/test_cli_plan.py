@@ -135,13 +135,10 @@ def test_lcd_next_replicate_never_shrinks():
     assert nxt == (2, 4, 4)
 
 
-def test_lcd_next_replicate_cap(monkeypatch, capsys):
-    from gporeu.utils import prof
-    monkeypatch.setattr(prof, '_VERBOSE', True)
-    # 3.0 A base, LCD 30 A: need 11^3 = 1331 cells > cap -> refuse + warn.
-    assert _lcd_next_replicate([3.] * 3, 30.0, 1.1, None,
-                               cap=MAX_LCD_CELLS) is None
-    assert 'lcd-supercell warning' in capsys.readouterr().out
+def test_lcd_next_replicate_unbounded_growth():
+    # The helper no longer enforces the cap (the loop does, visibly): it
+    # reports the unrestricted minimal growth.
+    assert _lcd_next_replicate([3.] * 3, 30.0, 1.1, None) == (11, 11, 11)
 
 
 # ---------------------------------------------------------------------------
@@ -262,3 +259,40 @@ def test_summary_omits_lcd_line_when_inert(tmp_path):
     text = _fmt(tmp_path)
     assert 'auto-supercell   : 2x2x2' in text
     assert 'lcd-supercell' not in text
+
+
+# ---------------------------------------------------------------------------
+# Cap exhaustion and degenerate-LCD paths (final-review fix pass).
+# ---------------------------------------------------------------------------
+
+def test_lcd_next_replicate_degenerate_lcd_is_inert():
+    for bad in (float('nan'), float('inf'), -1.0):
+        assert _lcd_next_replicate([10.] * 3, bad, 1.1, None) is None
+
+
+@pytest.mark.skipif(not os.path.exists(_YEFNEC), reason='YEFNEC.cif fixture')
+def test_cap_warning_visible_in_default_mode(tmp_path, capsys):
+    # Review Focus 5 in DEFAULT verbosity: a cap-refused replication must
+    # still leave exactly one visible record and a complete summary.
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg['methods'] = ['porosity', 'ffv', 'pld']
+    cfg['grid_spacing'] = 0.5
+    cfg['kappa_mi'] = 1.0            # rule 2a inert -> inflated 1x1 LCD
+    cfg['lcd_margin'] = 20.0         # demand beyond the 64-cell product cap
+    cfg['output']['outdir'] = str(tmp_path)
+    from gporeu.cli import main as _m
+    assert _m(['-c', _write_margin_cfg(tmp_path), _YEFNEC,
+               '-o', str(tmp_path)]) == 0
+    summary = (tmp_path / 'YEFNEC.summary').read_text()
+    assert summary.count('lcd-supercell warning') == 1
+    assert 'lower bound' in summary
+    assert 'LCD' in summary                      # results still reported
+
+
+def _write_margin_cfg(tmp_path):
+    import json
+    p = tmp_path / 'cap.json'
+    p.write_text(json.dumps({'grid_spacing': 0.5, 'kappa_mi': 1.0,
+                             'lcd_margin': 20.0, 'methods':
+                             ['porosity', 'ffv', 'pld']}))
+    return str(p)

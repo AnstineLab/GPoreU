@@ -319,7 +319,7 @@ MAX_LCD_ROUNDS = 3                 # spec v2 §2b: replicate-and-rerun bound
 MAX_LCD_CELLS = 64                 # hard bound on the final replicate product
 
 
-def _lcd_next_replicate(widths0, lcd, margin, current, cap=MAX_LCD_CELLS):
+def _lcd_next_replicate(widths0, lcd, margin, current):
 
     """Next forced replication for the LCD validity check, or None to stop.
 
@@ -329,25 +329,24 @@ def _lcd_next_replicate(widths0, lcd, margin, current, cap=MAX_LCD_CELLS):
     margin * LCD on the FINAL cell, with w_i = width0_i * n_i). Returns the
     per-axis minimum multipliers from the base widths, never shrinking the
     current used replication (auto ∘ forced, passed as ``current``); None
-    means satisfied (or the cap refuses: a capped structure keeps the last
-    valid cell).
+    means satisfied - or the measured LCD is unusable (non-finite,
+    non-positive), in which case the run's reported value stands and
+    replicating blindly would serve nothing. Caller enforces MAX_LCD_CELLS
+    and MAX_LCD_ROUNDS on the returned growth.
     """
 
 
-    from .utils import prof
-    need = tuple(max(int(math.ceil(float(margin) * float(lcd) / float(w)
-                                    - 1e-12)), 1)
-                 for w in widths0)
+    lcd, margin = float(lcd), float(margin)
+    if not (math.isfinite(lcd) and math.isfinite(margin)) or lcd <= 0.0:
+        return None
+    try:
+        need = tuple(max(int(math.ceil(margin * lcd / float(w) - 1e-12)), 1)
+                     for w in widths0)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None                  # malformed widths: change nothing
     cur = tuple(current) if current else (1, 1, 1)
     nxt = tuple(max(n, c) for n, c in zip(need, cur))
-    if nxt == cur:
-        return None
-    if nxt[0] * nxt[1] * nxt[2] > int(cap):
-        prof.vprint(f"lcd-supercell warning: LCD {float(lcd):.2f} A would "
-                    f"need replicate {nxt[0]}x{nxt[1]}x{nxt[2]} (> cap "
-                    f"{int(cap)} cells); reporting the last valid cell")
-        return None
-    return nxt
+    return None if nxt == cur else nxt
 
 
 def _execute(cif_path, cfg, forced_replicate=None, verbose=False):
@@ -405,10 +404,12 @@ def run_one(cif_path, cfg, verbose=False):
 
         Returns (data, steps, why, timings): the populated pipeline dict,
         the executed step order, the per-step dependency explanation, and
-        per-step wall times in seconds (the final pass).
+        per-step wall times in seconds (the final pass). A run whose growth
+        hit the caps carries
+        ``data['lcd_supercell_warning']`` (shown in the summary) and its
+        LCD is a lower bound.
     """
 
-    from .utils import prof
     forced = None
     for round_i in range(MAX_LCD_ROUNDS + 1):
         data, steps, why, timings = _execute(cif_path, cfg, forced,
@@ -419,12 +420,18 @@ def run_one(cif_path, cfg, verbose=False):
                                   float(cfg.get('lcd_margin', 1.1)),
                                   tuple(data['replicate']))
         if nxt is None:
-            break                      # satisfied
-        if round_i == MAX_LCD_ROUNDS:
-            prof.vprint("lcd-supercell warning: LCD still exceeds the "
-                        f"cell trust range after {MAX_LCD_ROUNDS} rounds "
-                        f"(replication stopped at {forced[0]}x{forced[1]}x"
-                        f"{forced[2]}); the reported LCD is a lower bound")
+            break                      # satisfied (or unusable LCD value)
+        if (nxt[0] * nxt[1] * nxt[2] > MAX_LCD_CELLS
+                or round_i == MAX_LCD_ROUNDS):
+            held = tuple(int(n) for n in data['replicate'])
+            why_stop = (f'product cap {MAX_LCD_CELLS} cells'
+                        if nxt[0] * nxt[1] * nxt[2] > MAX_LCD_CELLS
+                        else f'{MAX_LCD_ROUNDS} rounds')
+            data['lcd_supercell_warning'] = (
+                f'LCD {float(data["lcd"]):.2f} A would need '
+                f'{nxt[0]}x{nxt[1]}x{nxt[2]}; replication stopped at '
+                f'{held[0]}x{held[1]}x{held[2]} ({why_stop}), reported '
+                'LCD is a lower bound')
             break
         forced = nxt                   # totals; prepare composes by max
     if forced is not None and forced != tuple(data['auto_replicate']):
@@ -490,6 +497,8 @@ def format_summary(data, cif_path, cfg, requested, steps, timings):
         L.append(f'  lcd-supercell    : {lcd_rep[0]}x{lcd_rep[1]}x'
                  f'{lcd_rep[2]} (LCD {float(data["lcd"]):.2f} A needs '
                  f'widths >= {edge:.1f} A)')
+    if data.get('lcd_supercell_warning'):
+        L.append(f'  lcd-supercell warning : {data["lcd_supercell_warning"]}')
     L.append(f'  grid             : {int(data["nx"])} x {int(data["ny"])} x '
              f'{int(data["nz"])} @ {cfg["grid_spacing"]:.3f} A '
              f'({grid_pts} points)')
