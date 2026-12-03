@@ -369,21 +369,28 @@ def cell_widths(cell):
                      vol / np.linalg.norm(np.cross(a, b))])
 
 
-def auto_supercell_counts(cell, atom_sigma_max, max_probe_sigma=3.73):
+def auto_supercell_counts(cell, atom_sigma_max, kappa_mi=2.4,
+                          n2_probe_radius=1.82):
 
-    """Deterministic per-axis replication counts for minimum-image safety.
+    """Deterministic per-axis replication counts for minimum-image validity.
 
-    Every stage measures distances to nearest periodic images; when a cell
-    is narrower than the largest probe--framework contact diameter it can
-    demand, tau = atom_sigma_max + max_probe_sigma, a point's wrapped image
-    distance aliases against the cell's own repeats and free-volume style
-    quantities inflate. Axes below tau are replicated n_i = ceil(tau / w_i)
-    times. Returns (replicate, tau, widths).
+    Every stage measures distances to nearest periodic images by rounding
+    fractional displacements into +-0.5, an answer that is exact only below
+    half a perpendicular width, w_i / 2 - measured at exactly w_min / 2 in
+    every test structure, angles included. FV_PO consumes point-to-
+    framework distances out to one nitrogen probe reach, r_N2 + sigma_max/2,
+    so a cell is valid only when its widths cover that range: axes below
+    tau = kappa_mi * (n2_probe_radius + atom_sigma_max / 2) are replicated
+    n_i = ceil(tau / w_i) times. kappa_mi = 2.4 is the factor 2 turning a
+    consumption range into a width (exactness holds only to half a width)
+    plus a 20 % margin; measured broken cells sit at width/reach ratios
+    <= 2.0, measured clean cells at >= 3.1. Returns (replicate, tau, widths).
     """
 
 
     widths = cell_widths(cell)
-    tau = float(atom_sigma_max) + float(max_probe_sigma)
+    tau = float(kappa_mi) * (float(n2_probe_radius)
+                             + float(atom_sigma_max) / 2.0)
     # The epsilon keeps a width equal to tau (floating-point) from paying
     # for a replication it does not need.
     replicate = tuple(max(1, int(math.ceil(tau / w - 1e-12))) for w in widths)
@@ -444,7 +451,7 @@ def prepare_input(fname, spacing, auto_supercell=True):
         replicate, tau, widths = auto_supercell_counts(cell, atom_sigma_max)
         if max(replicate) > 1:
             prof.vprint(f"auto-supercell: min width {float(min(widths)):.2f}"
-                        f" A < tau {tau:.2f} A -> replicating "
+                        f" A < threshold T {tau:.2f} A -> replicating "
                         f"{replicate[0]}x{replicate[1]}x{replicate[2]}")
             coord, numbers, types, charges, cell = replicate_structure(
                 coord, numbers, types, charges, cell, replicate)

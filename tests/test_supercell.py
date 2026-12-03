@@ -31,15 +31,15 @@ def test_cell_widths_skewed():
 def test_counts_al_like():
     cell = np.diag([13., 4.96, 8.18])
     rep, tau, widths = auto_supercell_counts(cell, atom_sigma_max=4.008)
-    assert rep == (1, 2, 1)
-    assert tau == pytest.approx(7.738)
+    assert tau == pytest.approx(2.4 * (1.82 + 4.008 / 2))
+    assert rep == (1, 2, 2)
     assert np.allclose(widths, [13., 4.96, 8.18])
 
 
 def test_counts_tiny_cube():
     rep, tau, widths = auto_supercell_counts(np.diag([2.5, 2.5, 2.5]),
                                              atom_sigma_max=3.431)
-    assert rep == (3, 3, 3)
+    assert rep == (4, 4, 4)          # ceil(T / 2.5) with T = 2.4*(1.82+1.7155)
 
 
 def test_counts_large_isotropic():
@@ -49,10 +49,47 @@ def test_counts_large_isotropic():
 
 
 def test_counts_exact_tau_boundary():
-    # Width exactly tau (4.27 + 3.73 = 8.0) must pass without replication.
-    rep, tau, widths = auto_supercell_counts(np.diag([8., 8., 8.]),
-                                             atom_sigma_max=4.27,
-                                             max_probe_sigma=3.73)
+    # Width exactly tau must pass without replication (epsilon semantics).
+    tau = 2.4 * (1.82 + 4.27 / 2)
+    rep, _, _ = auto_supercell_counts(np.diag([tau] * 3), atom_sigma_max=4.27)
+    assert rep == (1, 1, 1)
+
+
+def test_counts_v2_tau_formula():
+    rep, tau, widths = auto_supercell_counts(np.diag([9.0, 9.0, 9.0]),
+                                             atom_sigma_max=3.431)
+    assert tau == pytest.approx(2.4 * (1.82 + 3.431 / 2))          # 8.4732
+    assert rep == (1, 1, 1)                                          # 9 > tau
+
+
+def test_counts_v2_yefnec_fires():
+    # YEFNEC: rhombohedral a=9.026, all angles 60 deg, sigma_max 3.43.
+    C = np.array([[9.026, 0.0, 0.0],
+                  [4.513, 9.026 * np.sqrt(3.) / 2, 0.0],
+                  [4.513, 9.026 * np.sqrt(3.) / 6,
+                   9.026 * np.sqrt(2. / 3.)]])
+    rep, tau, widths = auto_supercell_counts(C, atom_sigma_max=3.431)
+    assert float(widths.min()) == pytest.approx(7.36, abs=0.02)
+    assert rep == (2, 2, 2)          # T = 8.47 > w = 7.36
+
+
+def test_counts_v2_healthy_cells_quiet():
+    # PIM1 (43.8569 cube), MECVUM-class w=11.98, Cu-class w=22.2: silent.
+    sigma = 4.235                    # Zr-containing pacman structures
+    for cell in (np.diag([43.8569] * 3), np.diag([12.0, 12.0, 12.0]),
+                 np.diag([22.2, 25.7, 25.7])):
+        assert auto_supercell_counts(cell, atom_sigma_max=sigma)[0] == (1, 1, 1)
+
+
+def test_counts_v2_boundary_and_knob():
+    tau_T = 2.4 * (1.82 + 4.01 / 2)
+    # width EXACTLY tau passes (epsilon semantics preserved) ...
+    assert auto_supercell_counts(np.diag([tau_T] * 3),
+                                 atom_sigma_max=4.01)[0] == (1, 1, 1)
+    # ... and a user-raised kappa reaches the formula (Review Focus 2):
+    rep, tau2, _ = auto_supercell_counts(np.diag([12.0] * 3),
+                                         atom_sigma_max=4.01, kappa_mi=1.1)
+    assert tau2 == pytest.approx(1.1 * (1.82 + 4.01 / 2))
     assert rep == (1, 1, 1)
 
 
@@ -137,11 +174,12 @@ def _write_cif(tmp_path, length):
 def test_prepare_input_tiny_cell_replicates(tmp_path):
     cif = _write_cif(tmp_path, 6.0)
     data = prepare_input(cif, 0.5)
-    # tau = sigma_O(3.118) + 3.73 = 6.848 > 6.0 in every direction.
+    # v2: T = 2.4*(1.82 + sigma_O 3.118/2) = 8.11 > 6.0 in every direction.
     assert tuple(data['replicate']) == (2, 2, 2)
     assert float(data['volume']) == pytest.approx(216.0 * 8)
     assert data['coord'].shape == (3 * 8, 3)
-    assert float(data['supercell_tau']) == pytest.approx(6.848, abs=1e-3)
+    assert float(data['supercell_tau']) == pytest.approx(
+        2.4 * (1.82 + 3.118 / 2), abs=1e-3)
     off = prepare_input(cif, 0.5, auto_supercell=False)
     assert tuple(off['replicate']) == (1, 1, 1)
     assert float(off['volume']) == pytest.approx(216.0)
