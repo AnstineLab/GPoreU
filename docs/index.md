@@ -25,6 +25,12 @@ choice, and an ordered list of the GPoreU functions each method calls.
 Each document is self-contained: repetition of shared background is
 intentional so that any method can be read in isolation.
 
+## Worked examples
+
+| example | walk-through |
+|---|---|
+| [examples/energy_histogram_bounds.md](examples/energy_histogram_bounds.md) | custom 2D energy-histogram bounds (`--hist-ebins` / `--hist-gbins`): syntax, fractional-volume export, reading `NAME.grid`, choosing bounds |
+
 ---
 
 ## Pipeline architecture (shared background)

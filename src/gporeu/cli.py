@@ -853,62 +853,95 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser(
         prog='gporeu',
+        usage='gporeu [inputs ...] [options]',
         description='GPoreU pore characterization for one CIF file or a '
-                    'directory of CIF files.',
+                    'directory of CIF files. Full characterization runs by '
+                    'default; -m selects a subset (dependencies are added '
+                    'automatically). See --list-methods and --init-config.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='examples:\n'
-               '  gporeu IRMOF1.cif\n'
-               '  gporeu ./cifs/ -o out/ --save-grids\n'
+               '  gporeu IRMOF1.cif                       full default set\n'
+               '  gporeu ./cifs/ -o out/ --save-grids     batch + NAME.grid\n'
                '  gporeu ./cifs/ -m pld,porosity -c settings.json\n'
-               '  gporeu --list-methods\n')
-    ap.add_argument('inputs', nargs='*', help='CIF file(s) and/or director'
-                    'ies containing CIF files')
-    ap.add_argument('-o', '--outdir', default=None,
-                    help='output directory (default: ./gporeu_results)')
-    ap.add_argument('-c', '--config', default=None,
-                    help='JSON settings file (see settings.example.json)')
-    ap.add_argument('-m', '--methods', default=None,
-                    help='comma-separated method list (overrides config)')
-    ap.add_argument('-g', '--grid-spacing', type=float, default=None,
-                    help='grid spacing in A (overrides config; default 0.4)')
-    ap.add_argument('-s', '--seed', type=int, default=None,
-                    help='RNG seed (overrides config; default 0)')
-    ap.add_argument('--hist-ebins', dest='hist_ebounds', default=None,
-                    metavar='MIN:MAX:STEP',
-                    help="energy bin edges for the 2D CH4 histogram "
-                         "(open outer bins; default reference -24:0:2); "
-                         "overrides settings hist.e_bounds. With a leading "
-                         "minus use the equals form: --hist-ebins=-24:0:2")
-    ap.add_argument('--hist-gbins', dest='hist_gbins', default=None,
-                    metavar='MIN:MAX:STEP',
-                    help="|gradient| bin edges for the 2D CH4 histogram "
-                         "(e.g. 0:112:28; default reference 0:112:28); "
-                         "overrides settings hist.g_bounds")
-    ap.add_argument('--no-auto-supercell', dest='auto_supercell',
-                    action='store_false', default=None,
-                    help='do not auto-replicate cells narrower than the '
-                         'probe contact diameter')
-    ap.add_argument('--save-grids', action='store_true',
-                    help='also write NAME.grid with grid property arrays')
-    ap.add_argument('--save-xyz', action='store_true',
-                    help='also write NAME.energy.xyz: per-grid-point CH4 '
-                         'energy and |gradient| as extended XYZ (requires '
-                         'the energy_grid method)')
-    ap.add_argument('--grid-format', choices=['npz', 'pt'], default=None,
-                    help='grid dump format (default npz)')
-    ap.add_argument('--explain', action='store_true',
-                    help='print the dependency-resolution plan and exit')
-    ap.add_argument('--list-methods', action='store_true',
-                    help='list selectable methods and their dependencies')
-    ap.add_argument('--init-config', metavar='FILE', default=None,
-                    help='write the documented example settings JSON to '
-                         'FILE and exit')
-    ap.add_argument('-v', '--verbose', action='store_true',
-                    help='show stage diagnostics (prints, profiler off)')
-    ap.add_argument('-q', '--quiet', action='store_true',
-                    help='print nothing to stdout: no per-file summaries or '
-                         'progress lines (output files are written as '
-                         'usual; failures still report one line on stderr)')
+               '  gporeu MOF.cif -m ehist,acchist --save-grids \\\n'
+               '         --hist-ebins=-20:0:2 --hist-gbins=0:120:15\n'
+               '                                          custom CH4 histogram bins\n'
+               '  gporeu MOF.cif --explain                resolved plan only\n'
+               '  gporeu --list-methods                   methods + dependencies\n'
+               '  gporeu --init-config my.json            settings template\n'
+               '\n'
+               'The 2D CH4 histogram is exported to NAME.grid as fractional cell\n'
+               'volume: energy_histogram_fraction sums to 1.0 (open outer bins\n'
+               'count every grid point).  Worked example:\n'
+               'docs/examples/energy_histogram_bounds.md\n')
+    ap.add_argument('inputs', nargs='*', metavar='inputs',
+                    help='CIF file(s) and/or directories containing CIF files')
+
+    g = ap.add_argument_group('analysis')
+    g.add_argument('-m', '--methods', default=None,
+                   metavar='LIST',
+                   help='comma-separated method list, e.g. porosity,pld,ehist '
+                        '(aliases accepted; overrides config; '
+                        'see --list-methods)')
+    g.add_argument('--explain', action='store_true',
+                   help='print the dependency-resolved execution plan and exit')
+
+    g = ap.add_argument_group('grid and cell validity')
+    g.add_argument('-g', '--grid-spacing', type=float, default=None,
+                   metavar='A',
+                   help='probe-grid spacing in Angstrom (overrides config; '
+                        'default 0.4)')
+    g.add_argument('-s', '--seed', type=int, default=None,
+                   help='RNG seed for probe sampling (overrides config; '
+                        'default 0)')
+    g.add_argument('--no-auto-supercell', dest='auto_supercell',
+                   action='store_false', default=None,
+                   help='keep the input cell exactly as given: skip the '
+                        'cell-validity supercell rules 2a/2b (see README)')
+
+    g = ap.add_argument_group('2D CH4 energy histogram')
+    g.add_argument('--hist-ebins', dest='hist_ebounds', default=None,
+                   metavar='MIN:MAX:STEP',
+                   help='energy-axis bin edges in kJ/mol, e.g. -24:0:2; the '
+                        'outermost bins stay open so the exported volume '
+                        'fractions always sum to 1 (default reference '
+                        '-24:0:2; overrides settings hist.e_bounds). A '
+                        'leading minus needs the equals form: '
+                        '--hist-ebins=-24:0:2')
+    g.add_argument('--hist-gbins', dest='hist_gbins', default=None,
+                   metavar='MIN:MAX:STEP',
+                   help='|gradient|-axis bin edges in kJ mol^-1 A^-1, e.g. '
+                        '0:112:28 (default reference 0:112:28; overrides '
+                        'settings hist.g_bounds)')
+
+    g = ap.add_argument_group('output')
+    g.add_argument('-o', '--outdir', default=None,
+                   help='output directory (default: ./gporeu_results)')
+    g.add_argument('--save-grids', action='store_true',
+                   help='also write NAME.grid: grid property arrays, incl. '
+                        'histogram counts/fractions/edges when computed')
+    g.add_argument('--save-xyz', action='store_true',
+                   help='also write NAME.energy.xyz: per-grid-point CH4 '
+                        'energy and |gradient| as extended XYZ (requires '
+                        'the energy_grid method)')
+    g.add_argument('--grid-format', choices=['npz', 'pt'], default=None,
+                   help='NAME.grid container format (default npz)')
+
+    g = ap.add_argument_group('configuration and diagnostics')
+    g.add_argument('-c', '--config', default=None, metavar='FILE',
+                   help='JSON settings file (gporeu --init-config writes '
+                        'a documented template)')
+    g.add_argument('--init-config', metavar='FILE', default=None,
+                   help='write the documented settings template to FILE '
+                        'and exit')
+    g.add_argument('--list-methods', action='store_true',
+                   help='list selectable methods and their dependencies '
+                        'and exit')
+    g.add_argument('-v', '--verbose', action='store_true',
+                   help='show stage diagnostics (prints, profiler off)')
+    g.add_argument('-q', '--quiet', action='store_true',
+                   help='suppress stdout summaries and progress (files are '
+                        'still written; failures report one stderr line)')
     args = ap.parse_args(argv)
 
     if args.list_methods:

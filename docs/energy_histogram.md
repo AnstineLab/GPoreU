@@ -30,7 +30,9 @@ reference). The outermost bin on each axis stays OPEN, so every grid
 point is always counted and the sum-to-1 volume semantics survive any
 user bounds. `access_energy_histogram` (`acchist`) takes the same
 options; its fractions are divided by the FULL grid too, so its sum is
-the accessible fraction of the cell rather than 1.
+the accessible fraction of the cell rather than 1. A full walk-through —
+syntax, export, reading the npz, choosing bounds — is in
+[examples/energy_histogram_bounds.md](examples/energy_histogram_bounds.md).
 
 ## Theory
 
@@ -94,7 +96,9 @@ internal intervals; the energy axis adds an open bin at BOTH ends
 `stop` only — plus an open under-bin at `start` when `start > 0` —
 because |gradient| ≥ 0 makes a `start = 0` under-bin unreachable. The
 reference constants therefore reproduce the historical (5, 14) layout
-exactly (pinned by `tests/test_hist_bounds.py`).
+exactly — a behavior test against the frozen v1.1 binning asserts this
+(the `test_reference_defaults_reproduced` case in the repository's
+histogram tests).
 
 *Normalization*: by the total grid-point count including framework-
 interior points, so the matrix sums to exactly 1 over the cell — a

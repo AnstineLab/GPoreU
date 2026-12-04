@@ -182,6 +182,9 @@ justifications, and the ordered function calls of each method - are in
 | `energy_grid` | [docs/energy_grid.md](docs/energy_grid.md) |
 | `energy_histogram` | [docs/energy_histogram.md](docs/energy_histogram.md) |
 
+Worked example: [docs/examples/energy_histogram_bounds.md](docs/examples/energy_histogram_bounds.md)
+— custom histogram bounds, fractional-volume export, reading `NAME.grid`.
+
 ## Reproducibility & diagnostics
 
 Stochastic stages (PSD sampling, surface-area Monte-Carlo) are seeded per
