@@ -18,8 +18,11 @@ fractional cell-volume units: summing all bins yields exactly 1.0 for `ehist`
 `np.arange(start, stop + step/2, step)`; outermost bins are OPEN:
 bin 0 = everything < start, bin N+1 = everything >= last edge, so every point
 counts and the fraction sums are exact. `stop > start`, `step > 0`, finite,
-and `stop-start` a whole multiple of `step` (tolerance 1e-9 relative) else
-ValueError with a clear message. Defaults are the reference constants
+`stop-start` a whole multiple of `step` (tolerance 1e-6 relative — amended
+from this section's original 1e-9 to match the plan and implementation), and
+at most `HIST_MAX_INTERVALS = 100_000` internal intervals per axis (added in
+review: valid-but-absurd triples must fail fast, not OOM the allocation),
+else ValueError with a clear message. Defaults are the reference constants
 (E: -24..0 by 2; G: 0..112 by 28), reproducing the v1.1 binning exactly.
 
 **Outputs per histogram:** raw int32 counts (shape NG x NE flattened is

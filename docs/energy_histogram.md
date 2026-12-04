@@ -25,8 +25,8 @@ strong binding to unbound. With `--save-grids` all four ride into
 
 **Custom bounds**: `--hist-ebins=MIN:MAX:STEP` and `--hist-gbins=MIN:MAX:STEP`
 (equals form required for a negative start) or the settings-JSON `hist`
-section (`e_bounds` / `g_bounds`, each `[start, stop, step]` or `null` =
-reference). The outermost bin on each axis stays OPEN, so every grid
+section (`e_bounds` / `g_bounds`, each `[start, stop, step]`, or `null`
+/ `"default"` = reference). The outermost bin on each axis stays OPEN, so every grid
 point is always counted and the sum-to-1 volume semantics survive any
 user bounds. `access_energy_histogram` (`acchist`) takes the same
 options; its fractions are divided by the FULL grid too, so its sum is

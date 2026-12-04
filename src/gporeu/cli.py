@@ -144,6 +144,22 @@ def _parse_hist_triple(text):
     return vals
 
 
+def _hist_bounds(value):
+
+    """Settings-JSON bound value -> builder triple or None.
+
+        Mirrors the CLI semantics (ruling: ''/'default' = reference) for
+        values that arrive through the settings file instead of
+        _parse_hist_triple; other non-null values pass through for the
+        builder's hist_bins to validate.
+    """
+
+
+    if isinstance(value, str) and value.strip().lower() in ('', 'default'):
+        return None
+    return value
+
+
 def _step_energy_hist(data, cfg):
     import torch
     from .energy import build_2d_energy_histogram
@@ -151,8 +167,8 @@ def _step_energy_hist(data, cfg):
     hist, fraction, e_edges, g_edges = build_2d_energy_histogram(
         data['energies'],
         data['gradients'],
-        e_bounds=hb.get('e_bounds'),
-        g_bounds=hb.get('g_bounds'))
+        e_bounds=_hist_bounds(hb.get('e_bounds')),
+        g_bounds=_hist_bounds(hb.get('g_bounds')))
     data['energy_histogram'] = hist
     data['energy_histogram_fraction'] = fraction
     data['energy_histogram_normalized'] = fraction   # legacy alias
@@ -173,8 +189,8 @@ def _step_access_energy_hist(data, cfg):
             int(data['nx']), int(data['ny']), int(data['nz']),
             data['cell'], float(cfg['grid_spacing']),
             threshold=threshold,
-            e_bounds=hb.get('e_bounds'),
-            g_bounds=hb.get('g_bounds')))
+            e_bounds=_hist_bounds(hb.get('e_bounds')),
+            g_bounds=_hist_bounds(hb.get('g_bounds'))))
     data['access_energy_histogram'] = hist
     data['access_energy_histogram_fraction'] = fraction
     data['access_energy_histogram_normalized'] = fraction  # legacy alias

@@ -123,7 +123,7 @@ It defines method selection, grid spacing, RNG seed, probe overrides
 (He / N2 / CH4 sigma & epsilon), PSD cycles/bins, pore-network wall
 thickness and safe buffer, energy `rcut`/`delta`/`images`, histogram
 bin specs (`hist.e_bounds` / `hist.g_bounds`, `[start, stop, step]` or
-`null` = reference; CLI `--hist-ebins=MIN:MAX:STEP` /
+`null` / `"default"` = reference; CLI `--hist-ebins=MIN:MAX:STEP` /
 `--hist-gbins=MIN:MAX:STEP`), and output
 behavior. Command-line flags override the file.
 

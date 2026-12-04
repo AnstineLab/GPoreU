@@ -194,3 +194,57 @@ def test_run_one_cfg_path_custom_bounds(tmp_path):
     data, *_ = run_one(_WEI, cfg)
     assert data['energy_histogram'].shape[1] == 4 + 2   # 4 internal + 2 open
     assert abs(float(data['energy_histogram_fraction'].sum()) - 1.0) < 1e-5
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups (v1.2.1): bin-count cap, settings-JSON 'default'
+# strings, gradient start>0 open under-row, and the doc column convention.
+# ---------------------------------------------------------------------------
+
+def test_hist_bins_caps_excessive_bin_count():
+    ok = hist_bins((0.0, 100.0, 1e-3))          # exactly 100_000 intervals
+    assert ok['n_intervals'] == 100_000
+    with pytest.raises(ValueError, match='bin'):
+        hist_bins((0.0, 100.0, 5e-4))           # 200_000 intervals > cap
+    with pytest.raises(ValueError, match='bin'):
+        hist_bins((0.0, 10.0, 1e-300))          # overflow attempt
+    with pytest.raises(ValueError, match='bin'):
+        hist_bins((0.0, 1e9, 1e-6))             # 1e15 intervals
+
+
+def test_gradient_start_above_zero_opens_under_row():
+    e = np.full(3, -5.0)
+    g = np.array([5.0, 25.0, 105.0])            # under, [10,30), [90,110)
+    E = torch.tensor(e, device='cuda')
+    G = torch.tensor(g, device='cuda')
+    counts, frac, ee, ge = build_2d_energy_histogram(
+        E, G, e_bounds=(-10.0, 0.0, 5.0), g_bounds=(10.0, 110.0, 20.0))
+    assert tuple(counts.shape) == (7, 4)        # 5 internal G rows + 2 open
+    assert np.isneginf(ge[0]) and ge[1] == 10.0
+    col = 2                                     # -5 kJ/mol -> [-5, 0)
+    assert counts[0, col] == 1 and counts[1, col] == 1
+    assert counts[5, col] == 1                  # 105 -> [90, 110)
+    assert int(counts.sum()) == 3
+
+
+@pytest.mark.skipif(not os.path.exists(_WEI), reason='WEI.cif fixture')
+def test_settings_json_default_strings_map_to_reference(tmp_path):
+    cfgp = tmp_path / 'h2.json'
+    cfgp.write_text(json.dumps(
+        {'grid_spacing': 0.8, 'methods': ['ehist'],
+         'output': {'save_grids': True},
+         'hist': {'e_bounds': 'default', 'g_bounds': ''}}))
+    out = tmp_path / 'o2'
+    assert main(['-c', str(cfgp), _WEI, '-o', str(out)]) == 0
+    ee = np.asarray(np.load(out / 'WEI.grid')['energy_histogram_e_edges'])
+    assert ee[1] == -24.0 and ee[-2] == 0.0     # reference bounds restored
+
+
+@pytest.mark.skipif(not os.path.exists(_WEI), reason='WEI.cif fixture')
+def test_settings_json_junk_string_fails_clearly(tmp_path, capsys):
+    cfgp = tmp_path / 'h3.json'
+    cfgp.write_text(json.dumps(
+        {'grid_spacing': 0.8, 'methods': ['ehist'],
+         'hist': {'e_bounds': 'banana'}}))
+    assert main(['-c', str(cfgp), _WEI, '-o', str(tmp_path / 'o3')]) == 1
+    assert 'histogram bounds' in capsys.readouterr().err

@@ -86,10 +86,11 @@ print(f.shape, f.sum())                      # (7, 12) ~1.0
 print(ee)                                    # ±inf sentinels = open bins
 ```
 
-Layout: **rows step |grad E| upward, columns step E rightward**.
-Energy column `j` covers `[ee[j+1], ee[j+2])` for the internal bins;
-column 0 is the open `E < MIN` bin and the last column the open
-`E ≥ MAX` bin. Example read-outs of the run above:
+Layout: **rows step |grad E| upward, columns step E rightward**, and in
+general **column `j` covers `[ee[j], ee[j+1])`** — including the two
+outermost columns, whose `±inf` sentinels give them open reach (column
+0 is the open `E < MIN` bin and the last column the open `E ≥ MAX` bin).
+Example read-outs of the run above:
 
 ```python
 marg = f.sum(axis=0)                 # energy marginal over |grad| rows

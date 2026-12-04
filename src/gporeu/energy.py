@@ -380,10 +380,21 @@ def hist_bins(bounds):
         raise ValueError(f'histogram bounds {bounds!r}: need start < stop '
                          'and step > 0')
     n_int = int(round((stop - start) / step))
+    if n_int > HIST_MAX_INTERVALS:
+        raise ValueError(f'histogram bounds {bounds!r}: {n_int} bins exceeds '
+                         f'the HIST_MAX_INTERVALS = {HIST_MAX_INTERVALS} '
+                         'limit (choose a coarser step)')
     if n_int < 1 or abs((stop - start) - n_int * step) > 1e-6 * (stop - start):
         raise ValueError(f'histogram bounds {bounds!r}: the span must be a '
                          'whole multiple of the step')
     return {'start': start, 'step': step, 'n_intervals': n_int}
+
+
+# Safety cap on internal intervals per axis: guards the count-buffer and
+# edges allocations against valid-but-absurd triples (a 1e15-interval
+# spec is a typo, not a histogram; it would OOM the GPU or bloat the
+# npz into the gigabytes).
+HIST_MAX_INTERVALS = 100_000
 
 
 # Reference binning (PBMV-era constants): E [-24, 0) by 2 with open
