@@ -409,7 +409,7 @@ def _edges_array(spec, has_under):
 # JIT cache (value-specialized ints/constexpr each compile a fresh binary).
 @triton.jit(do_not_specialize=["NGRID", "E_START", "E_STEP", "E_TOP",
                                "ETOPBIN", "G_START", "G_STEP", "G_SHIFT",
-                               "G_TOP", "GTOPBIN", "NE"])
+                               "G_TOP", "GTOPBIN", "NE", "NG"])
 def histogram_2d_kernel(
     energy_ptr,
     gradient_ptr,
@@ -425,6 +425,7 @@ def histogram_2d_kernel(
     G_TOP,
     GTOPBIN,
     NE,
+    NG,
     BLOCK_SIZE: tl.constexpr
 ):
 
@@ -510,11 +511,17 @@ def histogram_2d_kernel(
     )
 
 
-    # Add grid point to histogram
+    # Add grid point to histogram.  The bin-range guard is exact for
+    # every reachable value (open-edge where-branches cover all ordered
+    # values, and float2int_rz maps NaN to a large positive int caught
+    # here); unguarded those corner cases -- e.g. a NaN field, which the
+    # energy pipeline cannot produce -- would corrupt memory via
+    # out-of-range atomics.  Guarded, such points are simply uncounted.
     tl.atomic_add(
         histogram_ptr + histogram_index,
         1,
-        mask=mask
+        mask=(mask & (energy_bin >= 0) & (energy_bin < NE)
+              & (gradient_bin >= 0) & (gradient_bin < NG))
     )
 
 
@@ -687,6 +694,7 @@ def build_2d_energy_histogram(
         G_TOP=gh['start'] + gh['n_intervals'] * gh['step'],
         GTOPBIN=ng - 1,
         NE=ne,
+        NG=ng,
         BLOCK_SIZE=BLOCK_SIZE
     )
 
@@ -784,7 +792,7 @@ def GPoreU_energy(data, rcut=12.0, delta=0.005, images=True, histogram=True):
 @triton.jit(do_not_specialize=["NX", "NY", "NZ", "NGRID", "E_START",
                                "E_STEP", "E_TOP", "ETOPBIN", "G_START",
                                "G_STEP", "G_SHIFT", "G_TOP", "GTOPBIN",
-                               "NE"])
+                               "NE", "NG"])
 def histogram_2d_access_kernel(
     energy_ptr,
     hist_ptr,
@@ -808,6 +816,7 @@ def histogram_2d_access_kernel(
     G_TOP,
     GTOPBIN,
     NE,
+    NG,
     BLOCK_SIZE: tl.constexpr
 ):
     """Bin probe-accessible grid points into an (NG x NE) 2D histogram.
@@ -934,7 +943,9 @@ def histogram_2d_access_kernel(
     tl.atomic_add(
         hist_ptr + histogram_index,
         1,
-        mask=mask & acc0
+        mask=(mask & acc0
+              & (energy_bin >= 0) & (energy_bin < NE)
+              & (gradient_bin >= 0) & (gradient_bin < NG))
     )
 
 
@@ -1017,6 +1028,7 @@ def build_2d_energy_histogram_access(
         G_TOP=gh['start'] + gh['n_intervals'] * gh['step'],
         GTOPBIN=ng - 1,
         NE=ne,
+        NG=ng,
         BLOCK_SIZE=BLOCK_SIZE
     )
     torch.cuda.synchronize()
