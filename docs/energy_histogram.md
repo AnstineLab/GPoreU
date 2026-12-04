@@ -8,14 +8,29 @@ energy_grid → energy_hist`*
 Summary line (real run, IRMOF-1):
 
 ```
-CH4 2D histogram   : 274625 grid points -> (5, 14) (E x |grad E|) bins;
-                     normalized sum 1.0000
+CH4 2D histogram   : 274625 grid points -> (5, 14) (E x |grad E|);
+                     E [-inf -24 .. 0 +inf] w 2, |G| [0 .. 112 +inf] w 28;
+                     volume fractions sum 1.000000
 ```
 
-and the full 5 x 14 matrix in `energy_histogram` /
-`energy_histogram_normalized` (normalized fractions): rows step the
-gradient magnitude from 0 in 28 kJ mol⁻¹ Å⁻¹ intervals; columns step
-the interaction energy from strong binding to unbound.
+and the full matrix — raw int counts in `energy_histogram`, the same
+counts divided by the TOTAL grid-point count in
+`energy_histogram_fraction` (fractional cell volume: sums to exactly
+1.0), and the bin boundaries in `energy_histogram_e_edges` /
+`energy_histogram_g_edges` (`±inf` sentinels mark the open outer bins).
+Rows step the gradient magnitude, columns the interaction energy from
+strong binding to unbound. With `--save-grids` all four ride into
+`NAME.grid` as `energy_histogram_*` (the legacy key
+`energy_histogram_normalized` is kept as an alias of the fraction).
+
+**Custom bounds**: `--hist-ebins=MIN:MAX:STEP` and `--hist-gbins=MIN:MAX:STEP`
+(equals form required for a negative start) or the settings-JSON `hist`
+section (`e_bounds` / `g_bounds`, each `[start, stop, step]` or `null` =
+reference). The outermost bin on each axis stays OPEN, so every grid
+point is always counted and the sum-to-1 volume semantics survive any
+user bounds. `access_energy_histogram` (`acchist`) takes the same
+options; its fractions are divided by the FULL grid too, so its sum is
+the accessible fraction of the cell rather than 1.
 
 ## Theory
 
@@ -55,20 +70,31 @@ doubles as an isotherm-shape predictor (micropore filling ≈ weight in
 deep bins at their thermal factors). It is reported in kJ/mol to make
 those Boltzmann factors directly evaluable.
 
-### Bin definitions (constants of the method)
+### Bin definitions (reference defaults; configurable)
 
-The grid domain is partitioned once, with fixed edges so histograms of
-different structures are directly comparable:
+The grid domain is partitioned once. The **reference** edges below are
+the shipped defaults, chosen so histograms of different structures are
+directly comparable; `--hist-ebins` / `--hist-gbins` (or settings
+`hist.e_bounds` / `hist.g_bounds`) replace them per run when a
+different tiling is wanted.
 
-* **Energy** (columns, 14): two open-ended extreme bins plus 12 bins
+* **Energy** (columns, reference 14): two open-ended extreme bins plus 12 bins
   of 2 kJ/mol over [−24, 0):
   `E < −24`, `−24…−22`, …, `−2…0`, `E ≥ 0`.
   (−24 kJ/mol ≈ 30·k_B T catches the strongest physisorption sites
   encountered in CH4 physisorption; ≥0 sites are unbound background.)
-* **Gradient** (rows, 5): 28 kJ mol⁻¹ Å⁻¹ wide:
+* **Gradient** (rows, reference 5): 28 kJ mol⁻¹ Å⁻¹ wide:
   `[0,28) [28,56) [56,84) [84,112) [112,∞)`.
   28 ≈ the slope scale of one LJ well over ~half a Å, so rows separate
   "flat well", "wall", and "hard overlap" texture.
+
+General rule for any (start, stop, step): `n = (stop−start)/step`
+internal intervals; the energy axis adds an open bin at BOTH ends
+(`E < start`, `E ≥ stop`), the |gradient| axis an open over-bin at
+`stop` only — plus an open under-bin at `start` when `start > 0` —
+because |gradient| ≥ 0 makes a `start = 0` under-bin unreachable. The
+reference constants therefore reproduce the historical (5, 14) layout
+exactly (pinned by `tests/test_hist_bounds.py`).
 
 *Normalization*: by the total grid-point count including framework-
 interior points, so the matrix sums to exactly 1 over the cell — a
@@ -82,14 +108,17 @@ from `calculate_energy_gradient`:
 
 1. One Triton pass (`histogram_2d_kernel`) over all grid points:
    per-point bin index computed with the integer-safe form
-   `col = clamp( floor((E + 24)/2) + 1, 0, 13 )` plus the explicit
-   `E < −24 → 0`, `E ≥ 0 → 13` edges;
-   `row = min( floor(|∇U|/28), 4 )`;
-2. Flat `row·14 + col` atomic-adds into a 70-slot count buffer
-   (fixed bin arithmetic means no search/sort — the histogram is a
+   `col = clamp( floor((E − start)/step) + 1, 0, NE−1 )` plus the explicit
+   `E < start → 0`, `E ≥ stop → NE−1` open ends (reference: start −24,
+   step 2, NE 14);
+   `row = clamp( floor((|∇U| − gstart)/gstep) + shift, 0, NG−1 )` with
+   `shift = 0` when `gstart = 0`;
+2. Flat `row·NE + col` atomic-adds into an NG·NE-slot count buffer
+   (fixed arithmetic means no search/sort — the histogram is a
    3-instruction per point mapping);
-3. Reshape to (5, 14); return raw counts and counts/n_grid (all grid
-   points counted, framework interior included).
+3. Reshape to (NG, NE); return raw counts, counts/n_grid (all grid
+   points counted, framework interior included), and the ±inf-sentinel
+   edge arrays.
 
 The kernel runs in blocks over the flat grid with masks; atomics make
 the result independent of scheduling order (integer additions are
@@ -97,10 +126,14 @@ associative), so the histogram is bit-identical across runs.
 
 ## Why performed this way
 
-* **Fixed, published bin edges** rather than data-adaptive binning:
-  the descriptor's entire purpose is cross-material comparability;
+* **Fixed reference bin edges by default** rather than data-adaptive
+  binning: the descriptor's purpose is cross-material comparability;
   percentiles or bin-width-by-range would make two structures' "same"
   bin mean different energies, destroying the regressions built on it.
+  User-supplied bounds (`--hist-ebins` / `--hist-gbins`) are opt-in and
+  still fixed-for-a-run: every structure in one batch or study shares
+  the same edges, and the open outer bins keep the sum-to-1 volume
+  semantics for any specification.
 * **Volume-fraction normalization over the whole cell** (not over void
   points only): keeps the framework-density signal — two materials of
   equal void texture but different packing density differ in
@@ -114,8 +147,8 @@ associative), so the histogram is bit-identical across runs.
   removed; the histogram is only as honest as the underlying field
   (see [energy_grid.md](energy_grid.md)).
 * **Atomic flat-count kernel**: no per-block partial matrices to
-  reduce (70 slots total — contention is negligible against memory
-  traffic), one launch, order-independent.
+  reduce (70 slots at the reference defaults — contention is
+  negligible against memory traffic), one launch, order-independent.
 * **Reported in kJ/mol**: keeps the Boltzmann factors
   `exp(−E/RT)` one mental step away; the K-domain intermediate stays
   inside the energy stage.
@@ -144,6 +177,7 @@ gporeu.energy.image_counts
 gporeu.energy.calculate_energy_gradient     # kJ/mol E and |grad| fields
   gporeu.energy.energy_gradient_kernel
 gporeu.energy.build_2d_energy_histogram
-  gporeu.energy.histogram_2d_kernel         # (5,14) atomic binning
+  gporeu.energy.hist_bins                   # validate (start, stop, step)
+  gporeu.energy.histogram_2d_kernel         # (NG,NE) atomic binning
 gporeu.cli.format_summary
 ```

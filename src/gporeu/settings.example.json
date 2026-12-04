@@ -34,6 +34,12 @@
     "_comment": "images=true performs exact periodic image enumeration at the cutoff; REQUIRED (min-image-only is wrong) whenever any cell width < 2*rcut. access_threshold [kJ/mol]: CH4 energies below this count as probe-accessible for the access_energy_histogram method."
   },
 
+  "hist": {
+    "e_bounds": null,
+    "g_bounds": null,
+    "_comment": "2D CH4 histogram bin spec (start, stop, step) per axis; null = reference constants (E: -24..0 by 2 kJ/mol, |grad|: 0..112 by 28 kJ/mol/A). The outermost bin on each axis is OPEN (everything below start / at or above stop), so every grid point is counted and energy_histogram_fraction in NAME.grid sums to exactly 1.0 (fractional cell volume); access_energy_histogram_fraction sums to the accessible fraction. CLI equivalents: --hist-ebins=-24:0:2 --hist-gbins=0:112:28 (equals form required for negative starts)."
+  },
+
   "output": {
     "save_grids": false,
     "save_xyz": false,

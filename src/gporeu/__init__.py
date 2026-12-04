@@ -11,5 +11,5 @@ Command line:  ``gporeu`` (see ``gporeu -h`` / ``gporeu --list-methods``)
 or ``python -m gporeu``.
 """
 
-__version__ = '1.1.0'
+__version__ = '1.2.0'
 __all__ = ['__version__']

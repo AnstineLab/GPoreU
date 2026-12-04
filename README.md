@@ -44,6 +44,8 @@ gporeu ./cifs/ -o results/                  # whole directory (batch)
 gporeu ./cifs/ -m pld,porosity              # subset of methods
 gporeu ./cifs/ -c settings.json --save-grids
 gporeu MOF.cif -m energy --save-xyz       # energy/|grad| grid as .energy.xyz
+gporeu MOF.cif -m ehist,acchist --hist-ebins=-16:0:2 --hist-gbins=0:100:25
+                                          # custom 2D-histogram bins
 gporeu --list-methods                       # methods + dependency graph
 gporeu cif_files/IRMOF1.cif -m ehist --explain   # show resolved plan only
 gporeu --init-config my_settings.json       # documented settings template
@@ -62,7 +64,9 @@ Outputs per structure `NAME.cif` (in the output directory):
 
 Grid arrays include: grid points, geo/He/N2 occupancies and access masks,
 free-radius field, probe LJ energies, pore labels, pore-out field, CH4
-energy/gradient fields when computed.
+energy/gradient fields when computed, and the 2D histogram matrices
+(counts, fractional-volume fractions summing to 1, ±inf-sentinel bin
+edges) when `energy_histogram` / `access_energy_histogram` ran.
 
 ### Cell validity: automatic supercell (default on, `--no-auto-supercell`)
 
@@ -117,7 +121,10 @@ default set). Default: full characterization. Example: `-m ehist` runs only
 template (`settings.example.json` is also shipped in the package).
 It defines method selection, grid spacing, RNG seed, probe overrides
 (He / N2 / CH4 sigma & epsilon), PSD cycles/bins, pore-network wall
-thickness and safe buffer, energy `rcut`/`delta`/`images`, and output
+thickness and safe buffer, energy `rcut`/`delta`/`images`, histogram
+bin specs (`hist.e_bounds` / `hist.g_bounds`, `[start, stop, step]` or
+`null` = reference; CLI `--hist-ebins=MIN:MAX:STEP` /
+`--hist-gbins=MIN:MAX:STEP`), and output
 behavior. Command-line flags override the file.
 
 Important: `energy.images` must stay `true` when any cell width is below
