@@ -121,25 +121,67 @@ def _step_energy_grid(data, cfg):
     data['gradients'] = gradients
 
 
+def _parse_hist_triple(text):
+
+    """Parse a 'MIN:MAX:STEP' histogram-bin spec; None/'default' -> None.
+
+    Validates against the builder rules (energy.hist_bins) so a bad spec
+    fails at the command line, not deep inside a kernel launch.
+    """
+
+
+    if text is None or str(text).strip().lower() in ('', 'default'):
+        return None
+    try:
+        vals = tuple(float(v)
+                     for v in str(text).replace(' ', '').split(':'))
+        if len(vals) != 3:
+            raise ValueError
+    except ValueError:
+        raise ValueError(f'histogram bins {text!r}: expected MIN:MAX:STEP')
+    from .energy import hist_bins
+    hist_bins(vals)            # span/step validation, raises ValueError
+    return vals
+
+
 def _step_energy_hist(data, cfg):
+    import torch
     from .energy import build_2d_energy_histogram
-    hist, fraction, _ee, _eg = build_2d_energy_histogram(
+    hb = cfg.get('hist') or {}
+    hist, fraction, e_edges, g_edges = build_2d_energy_histogram(
         data['energies'],
-        data['gradients'])
+        data['gradients'],
+        e_bounds=hb.get('e_bounds'),
+        g_bounds=hb.get('g_bounds'))
     data['energy_histogram'] = hist
-    data['energy_histogram_normalized'] = fraction
+    data['energy_histogram_fraction'] = fraction
+    data['energy_histogram_normalized'] = fraction   # legacy alias
+    data['energy_histogram_e_edges'] = torch.tensor(e_edges,
+                                                    dtype=torch.float64)
+    data['energy_histogram_g_edges'] = torch.tensor(g_edges,
+                                                    dtype=torch.float64)
 
 
 def _step_access_energy_hist(data, cfg):
+    import torch
     from .energy import build_2d_energy_histogram_access
     threshold = float(cfg['energy'].get('access_threshold', 0.0))
-    hist, fraction, n_acc, _ee, _eg = build_2d_energy_histogram_access(
-        data['energies'],
-        int(data['nx']), int(data['ny']), int(data['nz']),
-        data['cell'], float(cfg['grid_spacing']),
-        threshold=threshold)
+    hb = cfg.get('hist') or {}
+    hist, fraction, n_acc, e_edges, g_edges = (
+        build_2d_energy_histogram_access(
+            data['energies'],
+            int(data['nx']), int(data['ny']), int(data['nz']),
+            data['cell'], float(cfg['grid_spacing']),
+            threshold=threshold,
+            e_bounds=hb.get('e_bounds'),
+            g_bounds=hb.get('g_bounds')))
     data['access_energy_histogram'] = hist
-    data['access_energy_histogram_normalized'] = fraction
+    data['access_energy_histogram_fraction'] = fraction
+    data['access_energy_histogram_normalized'] = fraction  # legacy alias
+    data['access_energy_histogram_e_edges'] = torch.tensor(e_edges,
+                                                           dtype=torch.float64)
+    data['access_energy_histogram_g_edges'] = torch.tensor(g_edges,
+                                                           dtype=torch.float64)
     data['access_energy_accessible_points'] = n_acc
 
 
@@ -272,6 +314,7 @@ DEFAULT_CONFIG = {
     'pore_network': {'wall_thickness': 1.0, 'safe_buffer': 6.0},
     'energy': {'rcut': 12.0, 'delta': 0.005, 'images': True,
                'access_threshold': 0.0},
+    'hist': {'e_bounds': None, 'g_bounds': None},
     'output': {'save_grids': False, 'grid_format': 'npz',
                'save_xyz': False, 'xyz_suffix': '.energy.xyz',
                'compress': False,
@@ -454,6 +497,23 @@ def _cell_params(cell):
     return a, b, cc, ang(c[1], c[2]), ang(c[0], c[2]), ang(c[0], c[1])
 
 
+def _fmt_hist_edges(edges):
+
+    """One-line bin-edge summary, e.g. '[-inf .. 0 .. +inf] w 2'."""
+
+
+    import numpy as np
+    e = np.asarray(edges, dtype=float)
+    inner = e[np.isfinite(e)]
+    left = '-inf' if np.isneginf(e[0]) else f'{e[0]:g}'
+    right = '+inf' if np.isposinf(e[-1]) else f'{e[-1]:g}'
+    step = (inner[1] - inner[0]) if inner.size > 1 else float('nan')
+    out = (f'[{left} {inner[0]:g} .. {inner[-1]:g} {right}]'
+           if np.isneginf(e[0]) else
+           f'[{inner[0]:g} .. {inner[-1]:g} {right}]')
+    return f'{out} w {step:g}'
+
+
 def _fmt_flag(t):
     return 'yes' if t else 'no '
 
@@ -598,23 +658,26 @@ def format_summary(data, cif_path, cfg, requested, steps, timings):
 
     if 'energy_histogram' in req and 'energy_histogram' in data:
         h = data['energy_histogram']
-        hn = data['energy_histogram_normalized']
+        hf = data['energy_histogram_fraction']
         L.append(f'  CH4 2D histogram   : {int(h.sum().item())} grid points '
-                 f'-> {tuple(h.shape)} (E x |grad E|) bins; '
-                 f'normalized sum {float(hn.sum().item()):.4f}')
+                 f'-> {tuple(h.shape)} (E x |grad E|); '
+                 f'E {_fmt_hist_edges(data["energy_histogram_e_edges"])}, '
+                 f'|G| {_fmt_hist_edges(data["energy_histogram_g_edges"])}; '
+                 f'volume fractions sum {float(hf.sum().item()):.6f}')
 
     if ('access_energy_histogram' in req
             and 'access_energy_histogram' in data):
         h = data['access_energy_histogram']
-        hn = data['access_energy_histogram_normalized']
+        hf = data['access_energy_histogram_fraction']
         n_acc = int(data['access_energy_accessible_points'])
         n_tot = data['energies'].numel()
         thr = float(cfg['energy'].get('access_threshold', 0.0))
         frac = n_acc / n_tot if n_tot else 0.0
-        L.append(f'  access CH4 2D hist   : accessible {n_acc}/{n_tot} points '
-                 f'({frac * 100:.1f}%, E < {thr:.2f} kJ/mol) -> '
-                 f'{tuple(h.shape)} bins; normalized over accessible points, '
-                 f'sum {float(hn.sum().item()):.4f}')
+        L.append(f'  access CH4 2D hist   : accessible {n_acc}/{n_tot} '
+                 f'points ({frac * 100:.1f}%, E < {thr:.2f} kJ/mol) -> '
+                 f'{tuple(h.shape)} bins; volume fractions over ALL grid '
+                 f'points (sum = accessible fraction) '
+                 f'{float(hf.sum().item()):.6f}')
 
     L.append('-' * W)
     order = ' -> '.join(steps)
@@ -646,6 +709,14 @@ GRID_DUMP_KEYS = {               # file key -> data key
     'safe_mask': 'safe_mask',
     'ch4_energy_kJ_mol': 'energies',
     'ch4_gradient_kJ_mol_A': 'gradients',
+    'energy_histogram_counts': 'energy_histogram',
+    'energy_histogram_fraction': 'energy_histogram_fraction',
+    'energy_histogram_e_edges': 'energy_histogram_e_edges',
+    'energy_histogram_g_edges': 'energy_histogram_g_edges',
+    'access_energy_histogram_counts': 'access_energy_histogram',
+    'access_energy_histogram_fraction': 'access_energy_histogram_fraction',
+    'access_energy_histogram_e_edges': 'access_energy_histogram_e_edges',
+    'access_energy_histogram_g_edges': 'access_energy_histogram_g_edges',
 }
 
 
@@ -802,6 +873,17 @@ def main(argv=None):
                     help='grid spacing in A (overrides config; default 0.4)')
     ap.add_argument('-s', '--seed', type=int, default=None,
                     help='RNG seed (overrides config; default 0)')
+    ap.add_argument('--hist-ebins', dest='hist_ebounds', default=None,
+                    metavar='MIN:MAX:STEP',
+                    help="energy bin edges for the 2D CH4 histogram "
+                         "(open outer bins; default reference -24:0:2); "
+                         "overrides settings hist.e_bounds. With a leading "
+                         "minus use the equals form: --hist-ebins=-24:0:2")
+    ap.add_argument('--hist-gbins', dest='hist_gbins', default=None,
+                    metavar='MIN:MAX:STEP',
+                    help="|gradient| bin edges for the 2D CH4 histogram "
+                         "(e.g. 0:112:28; default reference 0:112:28); "
+                         "overrides settings hist.g_bounds")
     ap.add_argument('--no-auto-supercell', dest='auto_supercell',
                     action='store_false', default=None,
                     help='do not auto-replicate cells narrower than the '
@@ -855,6 +937,16 @@ def main(argv=None):
         cfg['grid_spacing'] = args.grid_spacing
     if args.seed is not None:
         cfg['seed'] = args.seed
+    for _flag, _key in ((args.hist_ebounds, 'e_bounds'),
+                        (args.hist_gbins, 'g_bounds')):
+        if _flag is not None:
+            try:
+                _parsed = _parse_hist_triple(_flag)
+            except ValueError as e:
+                ap.error(str(e))
+            if not isinstance(cfg.get('hist'), dict):
+                cfg['hist'] = {}
+            cfg['hist'][_key] = _parsed
     if args.auto_supercell is False:
         cfg['auto_supercell'] = False
     if args.save_grids:
