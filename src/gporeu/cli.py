@@ -123,22 +123,23 @@ def _step_energy_grid(data, cfg):
 
 def _step_energy_hist(data, cfg):
     from .energy import build_2d_energy_histogram
-    hist, hist_norm = build_2d_energy_histogram(data['energies'],
-                                                data['gradients'])
+    hist, fraction, _ee, _eg = build_2d_energy_histogram(
+        data['energies'],
+        data['gradients'])
     data['energy_histogram'] = hist
-    data['energy_histogram_normalized'] = hist_norm
+    data['energy_histogram_normalized'] = fraction
 
 
 def _step_access_energy_hist(data, cfg):
     from .energy import build_2d_energy_histogram_access
     threshold = float(cfg['energy'].get('access_threshold', 0.0))
-    hist, hist_norm, n_acc = build_2d_energy_histogram_access(
+    hist, fraction, n_acc, _ee, _eg = build_2d_energy_histogram_access(
         data['energies'],
         int(data['nx']), int(data['ny']), int(data['nz']),
         data['cell'], float(cfg['grid_spacing']),
         threshold=threshold)
     data['access_energy_histogram'] = hist
-    data['access_energy_histogram_normalized'] = hist_norm
+    data['access_energy_histogram_normalized'] = fraction
     data['access_energy_accessible_points'] = n_acc
 
 

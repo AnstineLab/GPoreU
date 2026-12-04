@@ -12,6 +12,7 @@ wrapper converts to kJ/mol.
 
 import math
 
+import numpy as np
 import torch
 import triton
 import triton.language as tl
@@ -357,20 +358,84 @@ def energy_gradient_kernel(
 
 
 
+def hist_bins(bounds):
+
+    """Validate a (start, stop, step) histogram bin specification.
+
+    Returns dict(start, step, n_intervals); raises ValueError unless the
+    triple is finite numbers with step > 0, stop > start and a whole
+    multiple span.  (Outer OPEN bins are added on top of the internal
+    intervals; see the histogram builders.)
+    """
+
+
+    try:
+        start, stop, step = (float(b) for b in bounds)
+    except (TypeError, ValueError):
+        raise ValueError(f'histogram bounds {bounds!r}: need three numbers '
+                         '(start, stop, step)')
+    if not all(math.isfinite(v) for v in (start, stop, step)):
+        raise ValueError(f'histogram bounds {bounds!r}: need finite numbers')
+    if step <= 0.0 or stop <= start:
+        raise ValueError(f'histogram bounds {bounds!r}: need start < stop '
+                         'and step > 0')
+    n_int = int(round((stop - start) / step))
+    if n_int < 1 or abs((stop - start) - n_int * step) > 1e-6 * (stop - start):
+        raise ValueError(f'histogram bounds {bounds!r}: the span must be a '
+                         'whole multiple of the step')
+    return {'start': start, 'step': step, 'n_intervals': n_int}
+
+
+# Reference binning (PBMV-era constants): E [-24, 0) by 2 with open
+# under/over bins; |grad| [0, 112) by 28 with an open over bin.
+HIST_REF_E = (-24.0, 0.0, 2.0)
+HIST_REF_G = (0.0, 112.0, 28.0)
+
+
+def _edges_array(spec, has_under):
+    """Full boundary array for one axis: one entry more than the number
+        of bins; the outer boundary is +-inf wherever the bin is open.
+    """
+
+
+    inner = np.arange(spec['start'],
+                      spec['start'] + spec['n_intervals'] * spec['step']
+                      + spec['step'] / 2.0, spec['step'])
+    left = [-np.inf] if has_under else []
+    return np.asarray(left + list(inner) + [np.inf], dtype=np.float64)
+
+
 # do_not_specialize: per-structure sizes must not fragment the Triton
 # JIT cache (value-specialized ints/constexpr each compile a fresh binary).
-@triton.jit(do_not_specialize=["NGRID"])
+@triton.jit(do_not_specialize=["NGRID", "E_START", "E_STEP", "E_TOP",
+                               "ETOPBIN", "G_START", "G_STEP", "G_SHIFT",
+                               "G_TOP", "GTOPBIN", "NE"])
 def histogram_2d_kernel(
     energy_ptr,
     gradient_ptr,
     histogram_ptr,
     NGRID,
+    E_START,
+    E_STEP,
+    E_TOP,
+    ETOPBIN,
+    G_START,
+    G_STEP,
+    G_SHIFT,
+    G_TOP,
+    GTOPBIN,
+    NE,
     BLOCK_SIZE: tl.constexpr
 ):
 
-    """Bin grid points into a 14 energy x 5 |gradient| histogram.
-        Flat counts are accumulated atomically; bin edges are the fixed
-        constants of the reference 2D histogram definition.
+    """Bin grid points into an (NG x NE) energy x |gradient| histogram.
+
+        Flat counts are accumulated atomically.  Bin edges are runtime
+        parameters: internal intervals [start, start+step, ..., top) with
+        the outermost bins open (energy always: everything below start in
+        bin 0, everything at/above top in the last bin; |gradient| the
+        same shape with G_SHIFT=0 and start 0 reproducing the reference,
+        whose under-bin is unreachable because |gradient| >= 0).
     """
 
 
@@ -396,41 +461,51 @@ def histogram_2d_kernel(
     )
 
 
-    # Energy bins
+    # Energy bins: open under bin 0, internal intervals shifted by 1,
+    # open over bin ETOPBIN.
     energy_bin = tl.floor(
-        (energy + 24.0) / 2.0
+        (energy - E_START) / E_STEP
     ).to(tl.int32)
 
     energy_bin = energy_bin + 1
 
     energy_bin = tl.where(
-        energy < -24.0,
+        energy < E_START,
         0,
         energy_bin
     )
 
     energy_bin = tl.where(
-        energy >= 0.0,
-        13,
+        energy >= E_TOP,
+        ETOPBIN,
         energy_bin
     )
 
 
-    # Gradient bins
+    # Gradient bins (G_SHIFT = 0 with start 0 reproduces the reference:
+    # the under branch is unreachable because |gradient| >= 0).
     gradient_bin = tl.floor(
-        gradient / 28.0
+        (gradient - G_START) / G_STEP
     ).to(tl.int32)
 
+    gradient_bin = gradient_bin + G_SHIFT
+
     gradient_bin = tl.where(
-        gradient >= 112.0,
-        4,
+        gradient < G_START,
+        0,
+        gradient_bin
+    )
+
+    gradient_bin = tl.where(
+        gradient >= G_TOP,
+        GTOPBIN,
         gradient_bin
     )
 
 
-    # Flatten 5 x 14 histogram
+    # Flatten NG x NE histogram
     histogram_index = (
-        gradient_bin * 14
+        gradient_bin * NE
         + energy_bin
     )
 
@@ -558,20 +633,32 @@ def calculate_energy_gradient(
 
 def build_2d_energy_histogram(
     energies,
-    gradients
+    gradients,
+    e_bounds=None,
+    g_bounds=None
 ):
 
-    """2D (energy, |gradient|) histogram; returns raw counts and counts
-        normalized by the number of grid points (5 rows x 14 columns).
+    """2D (energy, |gradient|) histogram; returns (counts, fraction,
+        e_edges, g_edges).  ``fraction`` counts over the TOTAL grid
+        (fractional cell volume: sums to 1.0 exactly, every binned).
+        ``e_bounds`` / ``g_bounds`` are optional (start, stop, step)
+        triples; None means the reference constants.
     """
+
+
+    eh = hist_bins(e_bounds if e_bounds is not None else HIST_REF_E)
+    gh = hist_bins(g_bounds if g_bounds is not None else HIST_REF_G)
+    ne = eh['n_intervals'] + 2                    # open under + over
+    g_under = gh['start'] > 0.0
+    ng = gh['n_intervals'] + 1 + (1 if g_under else 0)
+    g_shift = 1 if g_under else 0
 
 
     ngrid = energies.numel()
 
 
-    # 14 energy bins x 5 gradient bins
     histogram = torch.zeros(
-        70,
+        ng * ne,
         device='cuda',
         dtype=torch.int32
     )
@@ -590,6 +677,16 @@ def build_2d_energy_histogram(
         gradients,
         histogram,
         NGRID=ngrid,
+        E_START=eh['start'],
+        E_STEP=eh['step'],
+        E_TOP=eh['start'] + eh['n_intervals'] * eh['step'],
+        ETOPBIN=ne - 1,
+        G_START=gh['start'],
+        G_STEP=gh['step'],
+        G_SHIFT=g_shift,
+        G_TOP=gh['start'] + gh['n_intervals'] * gh['step'],
+        GTOPBIN=ng - 1,
+        NE=ne,
         BLOCK_SIZE=BLOCK_SIZE
     )
 
@@ -597,19 +694,20 @@ def build_2d_energy_histogram(
     # Rows = gradient bins
     # Columns = energy bins
     histogram = histogram.reshape(
-        5,
-        14
+        ng,
+        ne
     )
 
 
-    # Normalize by total number of grid points
-    histogram_normalized = (
+    # Fraction of the TOTAL cell volume in each bin (sums to 1.0)
+    fraction = (
         histogram.to(torch.float32)
         / ngrid
     )
 
 
-    return histogram, histogram_normalized
+    return histogram, fraction, _edges_array(eh, True), \
+        _edges_array(gh, g_under)
 
 
 
@@ -666,12 +764,12 @@ def GPoreU_energy(data, rcut=12.0, delta=0.005, images=True, histogram=True):
 
     if histogram:
         # Build 2D histogram
-        hist, hist_norm = build_2d_energy_histogram(
+        hist, fraction, _, _ = build_2d_energy_histogram(
             energies,
             gradients
         )
         out['energy_histogram'] = hist
-        out['energy_histogram_normalized'] = hist_norm
+        out['energy_histogram_normalized'] = fraction
 
 
     return out
@@ -683,7 +781,10 @@ def GPoreU_energy(data, rcut=12.0, delta=0.005, images=True, histogram=True):
 
 # do_not_specialize: per-structure sizes must not fragment the Triton
 # JIT cache (value-specialized ints/constexpr each compile a fresh binary).
-@triton.jit(do_not_specialize=["NX", "NY", "NZ", "NGRID"])
+@triton.jit(do_not_specialize=["NX", "NY", "NZ", "NGRID", "E_START",
+                               "E_STEP", "E_TOP", "ETOPBIN", "G_START",
+                               "G_STEP", "G_SHIFT", "G_TOP", "GTOPBIN",
+                               "NE"])
 def histogram_2d_access_kernel(
     energy_ptr,
     hist_ptr,
@@ -697,9 +798,19 @@ def histogram_2d_access_kernel(
     LENY,
     LENZ,
     NGRID,
+    E_START,
+    E_STEP,
+    E_TOP,
+    ETOPBIN,
+    G_START,
+    G_STEP,
+    G_SHIFT,
+    G_TOP,
+    GTOPBIN,
+    NE,
     BLOCK_SIZE: tl.constexpr
 ):
-    """Bin probe-accessible grid points into a 5 x 14 2D histogram.
+    """Bin probe-accessible grid points into an (NG x NE) 2D histogram.
 
         A grid point is accessible to the probe when its interaction
         energy lies below ``THRESH`` (default 0 kJ/mol: points inside
@@ -786,32 +897,38 @@ def histogram_2d_access_kernel(
     gzc = r02 * gfx + r12 * gfy + r22 * gfz
     gradient = tl.sqrt(gxc * gxc + gyc * gyc + gzc * gzc)
 
-    # Same fixed bin edges as histogram_2d_kernel.
+    # Same parameterized bin edges as histogram_2d_kernel.
     energy = e0
     energy_bin = tl.floor(
-        (energy + 24.0) / 2.0
+        (energy - E_START) / E_STEP
     ).to(tl.int32)
     energy_bin = energy_bin + 1
     energy_bin = tl.where(
-        energy < -24.0,
+        energy < E_START,
         0,
         energy_bin
     )
     energy_bin = tl.where(
-        energy >= 0.0,
-        13,
+        energy >= E_TOP,
+        ETOPBIN,
         energy_bin
     )
     gradient_bin = tl.floor(
-        gradient / 28.0
+        (gradient - G_START) / G_STEP
     ).to(tl.int32)
+    gradient_bin = gradient_bin + G_SHIFT
     gradient_bin = tl.where(
-        gradient >= 112.0,
-        4,
+        gradient < G_START,
+        0,
+        gradient_bin
+    )
+    gradient_bin = tl.where(
+        gradient >= G_TOP,
+        GTOPBIN,
         gradient_bin
     )
     histogram_index = (
-        gradient_bin * 14
+        gradient_bin * NE
         + energy_bin
     )
     tl.atomic_add(
@@ -828,7 +945,9 @@ def build_2d_energy_histogram_access(
     nz,
     cell,
     spacing,
-    threshold=0.0
+    threshold=0.0,
+    e_bounds=None,
+    g_bounds=None
 ):
 
     """Accessible-point (probe-restricted) 2D energy/|gradient| histogram.
@@ -839,22 +958,30 @@ def build_2d_energy_histogram_access(
         energy, i.e. outside the repulsive wall).  The |gradient|
         coordinate is recomputed as a periodic finite difference of the
         energy field over ACCESSIBLE neighbours only -- an inaccessible
-        neighbour contributes nothing to the derivative.  Histogram
-        counts therefore describe the texture of the probe-accessible
-        space, and the normalized form divides by the number of
-        accessible points (conditional distribution over the accessible
-        region), rather than by the full grid count.
+        neighbour contributes nothing to the derivative.
 
-        Returns (histogram (5, 14) int32, histogram_normalized,
-        n_accessible).
+        Returns (counts, fraction, n_accessible, e_edges, g_edges).
+        ``fraction`` divides by the number of ALL grid points, like
+        build_2d_energy_histogram: its sum is the accessible FRACTION of
+        the cell volume (not 1), keeping the volume semantics identical
+        across both histograms.  ``e_bounds`` / ``g_bounds``: optional
+        (start, stop, step) triples; None = reference constants.
     """
+
+
+    eh = hist_bins(e_bounds if e_bounds is not None else HIST_REF_E)
+    gh = hist_bins(g_bounds if g_bounds is not None else HIST_REF_G)
+    ne = eh['n_intervals'] + 2
+    g_under = gh['start'] > 0.0
+    ng = gh['n_intervals'] + 1 + (1 if g_under else 0)
+    g_shift = 1 if g_under else 0
 
     ngrid = energies.numel()
     counts = torch.where(energies < threshold, 1, 0)
     n_accessible = int(counts.sum().item())
 
     histogram = torch.zeros(
-        70,
+        ng * ne,
         device='cuda',
         dtype=torch.int32
     )
@@ -880,25 +1007,27 @@ def build_2d_energy_histogram_access(
         float(lengths[1]),
         float(lengths[2]),
         ngrid,
+        E_START=eh['start'],
+        E_STEP=eh['step'],
+        E_TOP=eh['start'] + eh['n_intervals'] * eh['step'],
+        ETOPBIN=ne - 1,
+        G_START=gh['start'],
+        G_STEP=gh['step'],
+        G_SHIFT=g_shift,
+        G_TOP=gh['start'] + gh['n_intervals'] * gh['step'],
+        GTOPBIN=ng - 1,
+        NE=ne,
         BLOCK_SIZE=BLOCK_SIZE
     )
     torch.cuda.synchronize()
 
     histogram = histogram.reshape(
-        5,
-        14
+        ng,
+        ne
     )
-    if n_accessible:
-        histogram_normalized = (
-            histogram.to(torch.float32)
-            / n_accessible
-        )
-    else:
-        histogram_normalized = torch.zeros(
-            5,
-            14,
-            device='cuda',
-            dtype=torch.float32
-        )
 
-    return histogram, histogram_normalized, n_accessible
+    # Fraction of the TOTAL cell volume (sum == accessible fraction)
+    fraction = histogram.to(torch.float32) / ngrid
+
+    return (histogram, fraction, n_accessible,
+            _edges_array(eh, True), _edges_array(gh, g_under))
