@@ -381,7 +381,9 @@ def hist_bins(bounds):
                          'and step > 0')
     n_int = int(round((stop - start) / step))
     if n_int > HIST_MAX_INTERVALS:
-        raise ValueError(f'histogram bounds {bounds!r}: {n_int} bins exceeds '
+        shown = (f'{n_int:,}' if n_int < 10 ** 9
+                 else f'{float(n_int):.3e}')
+        raise ValueError(f'histogram bounds {bounds!r}: {shown} bins exceeds '
                          f'the HIST_MAX_INTERVALS = {HIST_MAX_INTERVALS} '
                          'limit (choose a coarser step)')
     if n_int < 1 or abs((stop - start) - n_int * step) > 1e-6 * (stop - start):
