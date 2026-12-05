@@ -23,6 +23,14 @@ strong binding to unbound. With `--save-grids` all four ride into
 `NAME.grid` as `energy_histogram_*` (the legacy key
 `energy_histogram_normalized` is kept as an alias of the fraction).
 
+**Default 2D-histogram export**: whenever `energy_histogram` or
+`access_energy_histogram` runs, the CLI also writes `NAME_2dEH.npz`
+next to the summary (no `--save-grids` needed; opt out with
+`--no-2deh`). It carries the same arrays for every histogram computed
+— `energy_histogram`, `..._counts`, `..._e_edges`, `..._g_edges` and
+the `access_energy_histogram` quartet — as a compressed npz keyed by
+the summary names, so plotting needs just `np.load(...)`.
+
 **Custom bounds**: `--hist-ebins=MIN:MAX:STEP` and `--hist-gbins=MIN:MAX:STEP`
 (equals form required for a negative start) or the settings-JSON `hist`
 section (`e_bounds` / `g_bounds`, each `[start, stop, step]`, or `null`

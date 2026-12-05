@@ -60,6 +60,7 @@ Outputs per structure `NAME.cif` (in the output directory):
 |---|---|
 | `NAME.summary` | formatted characterization report (also printed) |
 | `NAME.grid`    | grid property arrays -- **only** with `--save-grids` (npz default, `--grid-format pt`, `compress` in settings) |
+| `NAME_2dEH.npz`| the 2D histograms, **written by default** whenever `energy_histogram` or `access_energy_histogram` runs (opt out: `--no-2deh`). Keys per histogram: `<name>` = fraction of unit-cell volume per bin (open outer bins, sums exact: 1.0 / accessible fraction), `<name>_counts` = grid points, `<name>_e_edges`/`<name>_g_edges` = bin edges with `+-inf` at the open ends; `<name>` in {`energy_histogram`, `access_energy_histogram`} |
 | `NAME.energy.xyz` | CH4 interaction energy and \|gradient\| per grid point as extended XYZ (`X x y z E \|grad\|`, kJ/mol) -- **only** with `--save-xyz`, requires the `energy_grid` method |
 
 Grid arrays include: grid points, geo/He/N2 occupancies and access masks,

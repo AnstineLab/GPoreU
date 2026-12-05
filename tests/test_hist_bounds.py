@@ -248,3 +248,60 @@ def test_settings_json_junk_string_fails_clearly(tmp_path, capsys):
          'hist': {'e_bounds': 'banana'}}))
     assert main(['-c', str(cfgp), _WEI, '-o', str(tmp_path / 'o3')]) == 1
     assert 'histogram bounds' in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Default 2D-histogram export: NAME_2dEH.npz in the output directory.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(not os.path.exists(_WEI), reason='WEI.cif fixture')
+def test_ehist_dumps_2deh_npz_by_default(tmp_path):
+    rc = main([_WEI, '-m', 'ehist', '--grid-spacing', '0.8',
+               '-o', str(tmp_path)])
+    assert rc == 0
+    f = tmp_path / 'WEI_2dEH.npz'          # no --save-grids needed
+    assert f.exists()
+    g = np.load(f)
+    frac = np.asarray(g['energy_histogram'])
+    assert frac.shape == (5, 14)
+    assert abs(frac.sum() - 1.0) < 1e-4    # fractional cell volume
+    assert np.asarray(g['energy_histogram_counts']).shape == (5, 14)
+    ee = np.asarray(g['energy_histogram_e_edges'])
+    assert np.isneginf(ee[0]) and np.isposinf(ee[-1])
+    assert 'access_energy_histogram' not in g
+
+
+@pytest.mark.skipif(not os.path.exists(_WEI), reason='WEI.cif fixture')
+def test_2deh_npz_includes_access_variant(tmp_path):
+    rc = main([_WEI, '-m', 'ehist,acchist', '--grid-spacing', '0.8',
+               "--hist-ebins=-16:0:4", '-o', str(tmp_path)])
+    assert rc == 0
+    g = np.load(tmp_path / 'WEI_2dEH.npz')
+    af = np.asarray(g['access_energy_histogram'])
+    ac = np.asarray(g['access_energy_histogram_counts'])
+    ec = np.asarray(g['energy_histogram_counts'])
+    assert af.shape == ec.shape == (5, 6)  # custom 4-bin energy axis
+    assert ac.sum() <= ec.sum()
+    assert abs(float(af.sum()) - ac.sum() / ec.sum()) < 1e-5
+    ge = np.asarray(g['access_energy_histogram_g_edges'])
+    assert np.isposinf(ge[-1])
+
+
+@pytest.mark.skipif(not os.path.exists(_WEI), reason='WEI.cif fixture')
+def test_no_2deh_npz_without_histogram_methods(tmp_path):
+    assert main([_WEI, '-m', 'pld', '--grid-spacing', '0.9',
+                 '-o', str(tmp_path)]) == 0
+    assert not (tmp_path / 'WEI_2dEH.npz').exists()
+
+
+@pytest.mark.skipif(not os.path.exists(_WEI), reason='WEI.cif fixture')
+def test_no_cross_run_config_leak(tmp_path):
+    # a CLI run with custom bins must NOT leak hist bounds into later
+    # main() calls in the same process (shallow-copy bug of v1.2.0)
+    d1, d2 = tmp_path / 'r1', tmp_path / 'r2'
+    assert main([_WEI, '-m', 'ehist', '--hist-ebins=-20:0:4',
+                 '--grid-spacing', '0.8', '-o', str(d1)]) == 0
+    assert main([_WEI, '-m', 'ehist', '--grid-spacing', '0.8',
+                 '-o', str(d2)]) == 0
+    ee = np.asarray(np.load(d2 / 'WEI_2dEH.npz')['energy_histogram_e_edges'])
+    assert np.isneginf(ee[0]) and np.isposinf(ee[-1])   # reference again

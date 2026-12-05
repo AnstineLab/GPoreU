@@ -69,8 +69,25 @@ Notes on the syntax:
 
 ## 3. Reading the exported histogram
 
-With `--save-grids`, `NAME.grid` (a numpy archive) carries both
-histograms:
+Every histogram run writes `NAME_2dEH.npz` **by default** (no
+`--save-grids` needed; that flag only adds the full `NAME.grid`), with
+the same arrays under the summary names:
+
+```python
+import numpy as np
+g = np.load('out_custom/IRMOF1_2dEH.npz')
+
+f  = g['energy_histogram']                 # (7, 12) float64, sums to 1.0
+c  = g['energy_histogram_counts']          # raw int64 counts, same shape
+ee = g['energy_histogram_e_edges']         # [-inf, -18, ..., 2, +inf]
+ge = g['energy_histogram_g_edges']         # [0, 20, ..., 120, +inf]
+af = g['access_energy_histogram']          # sums to the ACCESSIBLE fraction
+```
+
+With `--save-grids`, `NAME.grid` carries the same data under
+`energy_histogram_fraction` / `access_energy_histogram_fraction` (plus
+`_counts` / `_e_edges` / `_g_edges`, and the legacy `*_normalized`
+aliases):
 
 ```python
 import numpy as np

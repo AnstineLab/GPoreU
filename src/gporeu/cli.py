@@ -334,7 +334,8 @@ DEFAULT_CONFIG = {
     'output': {'save_grids': False, 'grid_format': 'npz',
                'save_xyz': False, 'xyz_suffix': '.energy.xyz',
                'compress': False,
-               'summary_suffix': '.summary', 'grid_suffix': '.grid'},
+               'summary_suffix': '.summary', 'grid_suffix': '.grid',
+              'ehist_suffix': '_2dEH.npz', 'save_2deh': True},
 }
 
 
@@ -760,6 +761,41 @@ def save_grid(data, grid_path, cfg):
         savef(fh, **arrays)
 
 
+def save_2deh(data, npz_path):
+
+    """Export the 2D histograms to NAME_2dEH.npz (compressed npz).
+
+    For every histogram that was computed, the file carries quartets
+
+        <name>, <name>_counts, <name>_e_edges, <name>_g_edges
+
+    with <name> in {energy_histogram, access_energy_histogram}. The bare
+    <name> array is the fraction of UNIT-CELL volume per bin (outer bins
+    on both axes are open, so the sums are exact: 1.0 over all bins for
+    energy_histogram, the accessible fraction for the access variant);
+    <name>_counts are grid points and the edge arrays carry +-inf at the
+    open ends. Returns False (writes nothing) when no histogram ran.
+    """
+
+    import numpy as np
+
+    def _np(x):
+        return np.asarray(x.float().cpu().numpy() if hasattr(x, 'cpu') else x)
+
+    out = {}
+    for name in ('energy_histogram', 'access_energy_histogram'):
+        if name not in data:
+            continue
+        out[name] = _np(data[name + '_fraction'])
+        out[name + '_counts'] = _np(data[name]).astype(np.int64)
+        out[name + '_e_edges'] = _np(data[name + '_e_edges'])
+        out[name + '_g_edges'] = _np(data[name + '_g_edges'])
+    if not out:
+        return False
+    np.savez_compressed(npz_path, **out)
+    return True
+
+
 def save_energy_xyz(data, xyz_path):
 
     """Write the CH4 energy / gradient grid as extended XYZ.
@@ -940,6 +976,12 @@ def main(argv=None):
                    help='also write NAME.energy.xyz: per-grid-point CH4 '
                         'energy and |gradient| as extended XYZ (requires '
                         'the energy_grid method)')
+    g.add_argument('--no-2deh', dest='save_2deh', action='store_false',
+                   default=None,
+                   help='skip the NAME_2dEH.npz histogram dump; by default '
+                        'every energy_histogram / access_energy_histogram '
+                        'run writes both histograms, raw counts and bin '
+                        'edges next to the summaries')
     g.add_argument('--grid-format', choices=['npz', 'pt'], default=None,
                    help='NAME.grid container format (default npz)')
 
@@ -973,7 +1015,9 @@ def main(argv=None):
     if not args.inputs:
         ap.error('no input given (a CIF file or a directory of them)')
 
-    cfg = load_config(args.config) if args.config else dict(DEFAULT_CONFIG)
+    import copy
+    cfg = (load_config(args.config) if args.config
+           else copy.deepcopy(DEFAULT_CONFIG))
     if args.methods:
         try:
             cfg['methods'] = [resolve_method(m) for m in
@@ -1002,6 +1046,8 @@ def main(argv=None):
         cfg['output']['save_grids'] = True
     if args.save_xyz:
         cfg['output']['save_xyz'] = True
+    if args.save_2deh is not None:
+        cfg['output']['save_2deh'] = args.save_2deh
     if args.grid_format:
         cfg['output']['grid_format'] = args.grid_format
 
@@ -1059,6 +1105,12 @@ def main(argv=None):
                 else:
                     print('  energy grid xyz: skipped '
                           '(energy_grid method not run)', file=sys.stderr)
+            if cfg['output'].get('save_2deh', True):
+                npz_path = outdir / (cif.stem + cfg['output']['ehist_suffix'])
+                if save_2deh(data, npz_path):
+                    if not args.quiet:
+                        print(f'  2d histograms   ->  {npz_path}')
+                    done_files.append(npz_path)
         except Exception as exc:                    # batch resilience
             failures += 1
             # one informative line survives --quiet: a silent batch must
