@@ -131,14 +131,20 @@ def _find_kernel(u_ptr, v_ptr, par_ptr, pot_ptr,
     ofl = tl.max(tl.where((~du0 | ~dv0) & m, 1, 0).to(tl.int32), axis=0)
     tl.atomic_max(ofl_ptr, ofl)
 
+    # Plane bases in 64-bit: with E up to 2**31 the [3, E] planes of pu/pv
+    # reach offsets 3*E-1 > 2**31, and int32 plane arithmetic wraps to
+    # negative addresses (illegal access).  Per-edge (i) addressing of the
+    # flat E-size arrays stays int32: their top offset is < 2**31.
+    i64 = i.to(tl.int64)
+    E64 = E.to(tl.int64)
     tl.store(ru_ptr + i, ru, mask=m)
     tl.store(rv_ptr + i, rv, mask=m)
-    tl.store(pu_ptr + i, au0, mask=m)
-    tl.store(pu_ptr + E + i, au1, mask=m)
-    tl.store(pu_ptr + 2 * E + i, au2, mask=m)
-    tl.store(pv_ptr + i, av0, mask=m)
-    tl.store(pv_ptr + E + i, av1, mask=m)
-    tl.store(pv_ptr + 2 * E + i, av2, mask=m)
+    tl.store(pu_ptr + i64, au0, mask=m)
+    tl.store(pu_ptr + E64 + i64, au1, mask=m)
+    tl.store(pu_ptr + 2 * E64 + i64, au2, mask=m)
+    tl.store(pv_ptr + i64, av0, mask=m)
+    tl.store(pv_ptr + E64 + i64, av1, mask=m)
+    tl.store(pv_ptr + 2 * E64 + i64, av2, mask=m)
 
 
 # do_not_specialize: per-structure sizes must not fragment the Triton
@@ -214,15 +220,18 @@ def _hook_kernel(par_ptr, pot_ptr, best_ptr, ballot_ptr, prog_ptr,
 
     # potential constraint for attaching c under p using this edge:
     # c == eru  ->  P(ru)-P(rv) = pv - pu - W ;  else reversed
-    pu0 = tl.load(pu_ptr + e, mask=won, other=0)
-    pu1 = tl.load(pu_ptr + E + e, mask=won, other=0)
-    pu2 = tl.load(pu_ptr + 2 * E + e, mask=won, other=0)
-    pv0 = tl.load(pv_ptr + e, mask=won, other=0)
-    pv1 = tl.load(pv_ptr + E + e, mask=won, other=0)
-    pv2 = tl.load(pv_ptr + 2 * E + e, mask=won, other=0)
-    w0 = tl.load(W_ptr + e, mask=won, other=0)
-    w1 = tl.load(W_ptr + E + e, mask=won, other=0)
-    w2 = tl.load(W_ptr + 2 * E + e, mask=won, other=0)
+    # plane bases in 64-bit (k*E may exceed int32, see _find_kernel).
+    e64 = e.to(tl.int64)
+    E64 = E.to(tl.int64)
+    pu0 = tl.load(pu_ptr + e64, mask=won, other=0)
+    pu1 = tl.load(pu_ptr + E64 + e64, mask=won, other=0)
+    pu2 = tl.load(pu_ptr + 2 * E64 + e64, mask=won, other=0)
+    pv0 = tl.load(pv_ptr + e64, mask=won, other=0)
+    pv1 = tl.load(pv_ptr + E64 + e64, mask=won, other=0)
+    pv2 = tl.load(pv_ptr + 2 * E64 + e64, mask=won, other=0)
+    w0 = tl.load(W_ptr + e64, mask=won, other=0)
+    w1 = tl.load(W_ptr + E64 + e64, mask=won, other=0)
+    w2 = tl.load(W_ptr + 2 * E64 + e64, mask=won, other=0)
     c_is_ru = eru <= erv
     v0k = tl.where(c_is_ru, pv0 - pu0 - w0, pu0 - pv0 + w0)
     v1k = tl.where(c_is_ru, pv1 - pu1 - w1, pu1 - pv1 + w1)
@@ -253,11 +262,14 @@ def _score_kernel(pu_ptr, pv_ptr, W_ptr, g_ptr, E, BLOCK: tl.constexpr):
     pid = tl.program_id(0)
     i = pid * BLOCK + tl.arange(0, BLOCK)
     m = i < E
+    i64 = i.to(tl.int64)
+    E64 = E.to(tl.int64)
     for k in tl.static_range(3):
-        pu = tl.load(pu_ptr + k * E + i, mask=m, other=0)
-        pv = tl.load(pv_ptr + k * E + i, mask=m, other=0)
-        w = tl.load(W_ptr + k * E + i, mask=m, other=0)
-        tl.store(g_ptr + k * E + i, pv - pu - w, mask=m)
+        off = k * E64 + i64          # 64-bit plane offsets (see _find_kernel)
+        pu = tl.load(pu_ptr + off, mask=m, other=0)
+        pv = tl.load(pv_ptr + off, mask=m, other=0)
+        w = tl.load(W_ptr + off, mask=m, other=0)
+        tl.store(g_ptr + off, pv - pu - w, mask=m)
 
 
 
