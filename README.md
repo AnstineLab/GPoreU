@@ -94,6 +94,28 @@ analysed cell inside that guarantee, both reported in `NAME.summary`:
 
 `kappa_mi` and `lcd_margin` are settings keys (see `--init-config`).
 
+### Very large lattices (open or strongly skewed structures)
+
+The validity rules replicate the cell so every stage measures distances
+exactly; a material with a very large LCD in a skewed cell (e.g. a
+26.6 A rhombohedron of 3926 A^3, LCD 17.5 A, minimum interplanar
+width 6.4 A)
+ends up on 4x4x4 = 64 copies before analysis even starts. Cost scales
+as spacing^-3 -- and on open frameworks (>50 % geometric void) the
+connectivity bond list and the PLD winding working set add roughly
+8 + 45 bytes per bond (bonds ~ 2-3 points) on top of the lattice.
+
+All kernels address lattice points, bonds and the [3, E] winding planes
+in 64-bit (verified end-to-end and by memory-gated boundary probes with
+1.4e9-point lattices and 2.4e9-bond union-find graphs), and the per-bond
+transients were minimized (strided pair columns straight into the
+union-find, chunked pair construction and mask scatter -- bit-identical
+results, several-fold lower peaks). The remaining requirement is
+intrinsic: e.g. the above material peaks around ~30 GB at 0.2 A
+(default spacing, ~20 s on a workstation GPU) and around ~60 GB at
+0.16 A; 0.1 A needs a multi-hundred-GB device. If a run exhausts the
+GPU it will say so clearly -- coarsen `--grid-spacing` to fit.
+
 ### Methods and automatic dependency resolution
 
 User-facing methods are backed by pipeline steps; each method pulls in

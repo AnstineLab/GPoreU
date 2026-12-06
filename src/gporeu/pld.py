@@ -81,7 +81,10 @@ def _find_kernel(u_ptr, v_ptr, par_ptr, pot_ptr,
     Sets *ofl_ptr if any chain outlives maxh.
     """
     pid = tl.program_id(0)
-    i = pid * BLOCK + tl.arange(0, BLOCK)
+    # i indexes EDGE arrays: E (bonds) may exceed 2**31 on open materials
+    # at 0.1 A (a 74 %-void 4x4x4 lattice gives E ~ 2.7e9), where
+    # pid * BLOCK itself overflows int32.
+    i = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     m = i < E
 
     ru = tl.load(u_ptr + i, mask=m, other=0)
@@ -155,7 +158,7 @@ def _best_kernel(ru_ptr, rv_ptr, w_ptr, best_ptr, cnt_ptr, cross_ptr, E,
     """Heaviest crossing edge per component; count crossing edges and
     emit per-edge cross flags for the driver's dead-edge retirement."""
     pid = tl.program_id(0)
-    i = pid * BLOCK + tl.arange(0, BLOCK)
+    i = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)   # edge scale, see _find_kernel
     m = i < E
     ru = tl.load(ru_ptr + i, mask=m, other=0)
     rv = tl.load(rv_ptr + i, mask=m, other=0)
@@ -184,11 +187,16 @@ def _ballot_kernel(best_ptr, ru_ptr, rv_ptr, ballot_ptr, N,
     m = r < N
     b = tl.load(best_ptr + r, mask=m, other=-1)
     has = b >= 0
-    e = (b & 0xFFFFFFFF).to(tl.int32)
+    # e = packed edge index; it was stored masked as UNSIGNED low-32
+    # bits and E may exceed 2**31 -- read it back as int64 (.to(int32)
+    # would turn E >= 2**31 indices negative and fault the gather).
+    e = (b & 0xFFFFFFFF).to(tl.int64)
     e = tl.where(has, e, 0)
     eru = tl.load(ru_ptr + e, mask=has, other=0)
     erv = tl.load(rv_ptr + e, mask=has, other=0)
-    partner = eru + erv - r
+    # node ids < 2**31, but the SUM eru + erv reaches 2*(N-1) > 2**31
+    # once N passes ~1.07e9: compute in 64-bit, cast back after.
+    partner = (eru.to(tl.int64) + erv.to(tl.int64) - r.to(tl.int64)).to(tl.int32)
     c = tl.where(has, tl.minimum(r, partner), 0)
     claim = (b >> 32 << 32) | r.to(tl.int64)
     claim = tl.where(has, claim, -1)
@@ -207,11 +215,11 @@ def _hook_kernel(par_ptr, pot_ptr, best_ptr, ballot_ptr, prog_ptr,
     m = r < N
     b = tl.load(best_ptr + r, mask=m, other=-1)
     has = b >= 0
-    e = (b & 0xFFFFFFFF).to(tl.int32)
+    e = (b & 0xFFFFFFFF).to(tl.int64)     # unsigned-safe, see _ballot_kernel
     e = tl.where(has, e, 0)
     eru = tl.load(ru_ptr + e, mask=has, other=0)
     erv = tl.load(rv_ptr + e, mask=has, other=0)
-    partner = eru + erv - r
+    partner = (eru.to(tl.int64) + erv.to(tl.int64) - r.to(tl.int64)).to(tl.int32)
     c = tl.where(has, tl.minimum(r, partner), 0)
     p = tl.where(has, tl.maximum(r, partner), 0)
 
@@ -260,7 +268,7 @@ def _hook_kernel(par_ptr, pot_ptr, best_ptr, ballot_ptr, prog_ptr,
 def _score_kernel(pu_ptr, pv_ptr, W_ptr, g_ptr, E, BLOCK: tl.constexpr):
     """g = (P(v) - P(u)) - W for every edge (endpoints already at roots)."""
     pid = tl.program_id(0)
-    i = pid * BLOCK + tl.arange(0, BLOCK)
+    i = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)   # edge scale, see _find_kernel
     m = i < E
     i64 = i.to(tl.int64)
     E64 = E.to(tl.int64)

@@ -24,18 +24,25 @@ import triton.language as tl
 # JIT cache (value-specialized ints/constexpr each compile a fresh binary).
 @triton.jit(do_not_specialize=["E", "maxh"])
 def _cc_merge_kernel(u_ptr, v_ptr, par_ptr, prog_ptr, ofl_ptr, cross_ptr,
-                     E, maxh, BLOCK: tl.constexpr):
+                     E, maxh, SU, SV, BLOCK: tl.constexpr):
     """Find both endpoint roots; crossing edges link min-root under
     max-root via CAS.  Counts crossings (termination) and successes.
     Per-edge cross flags (valid only after a fully converged launch)
     let the driver retire edges whose endpoints are already joined --
-    they can never cross again."""
+    they can never cross again.
+
+    SU/SV are the u/v row strides: the bond tensors arrive as the
+    (strided) columns of a packed (E, 2) int32 pair buffer on huge
+    lattices, where a contiguous copy costs gigabytes for no gain.
+    i indexes EDGE arrays: E (bonds) may exceed 2**31 on open
+    materials at 0.1 A (a 74 %-void 4x4x4 lattice gives E ~ 2.7e9),
+    where pid * BLOCK itself overflows int32."""
     pid = tl.program_id(0)
-    i = pid * BLOCK + tl.arange(0, BLOCK)
+    i = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     m = i < E
 
-    ru = tl.load(u_ptr + i, mask=m, other=0)
-    rv = tl.load(v_ptr + i, mask=m, other=0)
+    ru = tl.load(u_ptr + i * SU, mask=m, other=0)
+    rv = tl.load(v_ptr + i * SV, mask=m, other=0)
 
     au0 = m == 0   # "u-walk finished" flags (inactive lanes start done)
     av0 = m == 0
@@ -79,9 +86,11 @@ def _cc_merge_kernel(u_ptr, v_ptr, par_ptr, prog_ptr, ofl_ptr, cross_ptr,
 @triton.jit(do_not_specialize=["N", "maxh"])
 def _cc_final_kernel(par_ptr, root_ptr, N, maxh, ofl_ptr, BLOCK: tl.constexpr):
     pid = tl.program_id(0)
-    i = pid * BLOCK + tl.arange(0, BLOCK)
+    # N reaches the int32 ceiling on 0.1 A supercells; the last launch's
+    # pid * BLOCK may pass 2**31 before the mask applies.
+    i = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     m = i < N
-    r = i
+    r = i.to(tl.int32)          # node ids are < 2**31 by the lattice guard
     done = ~m
     hop = 0
     while (hop < maxh) & (tl.min(done.to(tl.int32), axis=0) == 0):
@@ -110,24 +119,31 @@ def _split_kernel(par_ptr, N, BLOCK: tl.constexpr):
     there would yield grandparent shortcut links, not graph edges.
     """
     pid = tl.program_id(0)
-    i = pid * BLOCK + tl.arange(0, BLOCK)
+    i = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)   # N scale, see _cc_final
     m = i < N
     p = tl.load(par_ptr + i, mask=m, other=0)
     q = tl.load(par_ptr + p, mask=m, other=0)
     tl.store(par_ptr + i, q, mask=m)
 
 
-def components(N, u, v, max_rounds=200):
-    """Connected-component roots for graph (N nodes, edge arrays u,v)."""
+def components(N, u, v, max_rounds=200, root_dtype=torch.int64):
+    """Connected-component roots for graph (N nodes, edge arrays u,v).
+
+    u/v may be strided views (e.g. the columns of a packed (E, 2) pair
+    buffer).  root_dtype selects the returned label dtype; node ids are
+    < 2**31 in every supported lattice, so int32 is lossless there."""
     device = u.device
-    u = u.contiguous().to(torch.int32)
-    v = v.contiguous().to(torch.int32)
+    if u.dtype is not torch.int32:
+        u = u.to(torch.int32)
+    if v.dtype is not torch.int32:
+        v = v.to(torch.int32)
+    su, sv = u.stride(0), v.stride(0)
     E = u.numel()
     par = torch.arange(N, device=device, dtype=torch.int32)
     BLOCK = 1024
     gridn = (triton.cdiv(N, BLOCK),)
     if E == 0:
-        return par.to(torch.int64)
+        return par.to(root_dtype)
 
     prog = torch.zeros(3, device=device, dtype=torch.int32)  # merges,cross,ofl
     cross = torch.ones(E, device=device, dtype=torch.int8)
@@ -142,7 +158,7 @@ def components(N, u, v, max_rounds=200):
             # meaningful crossing/merge totals (the termination predicate).
             prog.zero_()
             _cc_merge_kernel[grid](u, v, par, prog, prog[2:], cross, E, hcap,
-                                   BLOCK=BLOCK, num_warps=4)
+                                   su, sv, BLOCK=BLOCK, num_warps=4)
             ctr = prog.cpu()          # single host sync per attempt
             if int(ctr[2]) == 0:
                 break
@@ -167,9 +183,10 @@ def components(N, u, v, max_rounds=200):
             keep = cross[:E] == 1
             u = u[:E][keep].contiguous()
             v = v[:E][keep].contiguous()
+            su = sv = 1
             E = ncross
 
-    root = torch.empty(N, device=device, dtype=torch.int64)
+    root = torch.empty(N, device=device, dtype=root_dtype)
     hcap = 16
     ofl = torch.zeros(1, device=device, dtype=torch.int32)
     while True:

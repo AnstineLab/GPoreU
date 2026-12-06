@@ -78,9 +78,9 @@ def GPoreU_PSD_Kernel(
     inv21 = tl.load(cell_ptr + 16)
     inv22 = tl.load(cell_ptr + 17)
 
-    offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)[None, :]
+    offs_c = pid_c.to(tl.int64) * BLOCK_C + tl.arange(0, BLOCK_C)[None, :]
     cmask = offs_c < N_CAND
-    gidx = tl.load(cand_ptr + offs_c, mask=cmask, other=0)
+    gidx = tl.load(cand_ptr + offs_c, mask=cmask, other=0).to(tl.int64)
 
     b0 = tl.load(grid_ptr + gidx * 3 + 0, mask=cmask, other=0.0)
     b1 = tl.load(grid_ptr + gidx * 3 + 1, mask=cmask, other=0.0)

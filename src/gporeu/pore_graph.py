@@ -203,7 +203,7 @@ def GPoreU_SafeRegion_Kernel(grid, merged_maxima_ids, safe_radaii, geo_grid_occ,
         """
         # Identify the voxels in this block.
         pid = tl.program_id(0)
-        offsets = pid * BLOCKSIZE + tl.arange(0, BLOCKSIZE)
+        offsets = pid.to(tl.int64) * BLOCKSIZE + tl.arange(0, BLOCKSIZE)
         valid = offsets < NGRID
 
 

@@ -54,8 +54,11 @@ def GPoreU_Lattice_Kernel(
     n_sigma    = tl.load( n_sigma_ptr    )
     n_epsilon  = tl.load( n_epsilon_ptr  )
 
-    # Coordinates of this grid point.
-    a_off = pid * 3  # memory offset
+    # Coordinates of this grid point. NGRID can exceed 7e8 points (LCD
+    # rule replication at 0.1 A spacing), where pid * 3 crosses 2**31 --
+    # address the coordinate array in 64-bit (same class as the v1.2.2
+    # winding-kernel plane-offset fix).
+    a_off = pid.to(tl.int64) * 3  # memory offset
     a0 = tl.load( grid_ptr + a_off + 0 ) # x
     a1 = tl.load( grid_ptr + a_off + 1 ) # y
     a2 = tl.load( grid_ptr + a_off + 2 ) # z
@@ -298,8 +301,22 @@ def all_grids_pbc(_input):
 
     # Pore volumes: soft (Boltzmann-weighted LJ) probe volumes and the hard geometric volume.
     vol = _input['volume']
-    he_pore_volume  = vol * ( -4 * he_lj_energy / 298.0 ).exp().sum() / NGRID
-    n_pore_volume   = vol * ( -4 * n_lj_energy  / 298.0 ).exp().sum() / NGRID
+
+    def _boltzmann_sum(_e):
+        # exp() materializes a full NGRID float32 temporary; at ~1e9
+        # points that is ~4 GB per probe on top of an ~11x-NGRID step.
+        # Chunk above 2**28 points: per-chunk float32 sums accumulated
+        # host-side in float64 (ordinary-size grids keep the exact
+        # original reduction).
+        if _e.numel() <= 1 << 28:
+            return (-4 * _e / 298.0).exp().sum()
+        _s = 0.0
+        for _k in range(0, _e.numel(), 1 << 26):
+            _s += float((-4 * _e[_k:_k + (1 << 26)] / 298.0).exp().sum())
+        return _s
+
+    he_pore_volume  = vol * _boltzmann_sum(he_lj_energy) / NGRID
+    n_pore_volume   = vol * _boltzmann_sum(n_lj_energy)  / NGRID
     geo_pore_volume = vol * (~geo_grid_occ).sum() / NGRID
     
 

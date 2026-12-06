@@ -53,7 +53,7 @@ def energy_gradient_kernel(
 
 
     # Load grid points
-    grid_off = tl.program_id(0) * BLOCK_GRID + tl.arange(0, BLOCK_GRID)
+    grid_off = tl.program_id(0).to(tl.int64) * BLOCK_GRID + tl.arange(0, BLOCK_GRID)
     grid_mask = grid_off < NGRID
 
     gx = tl.load(grid_ptr + grid_off * 3 + 0, mask=grid_mask, other=0.0)
@@ -454,7 +454,7 @@ def histogram_2d_kernel(
 
 
     offsets = (
-        tl.program_id(0) * BLOCK_SIZE
+        tl.program_id(0).to(tl.int64) * BLOCK_SIZE
         + tl.arange(0, BLOCK_SIZE)
     )
 
@@ -848,7 +848,7 @@ def histogram_2d_access_kernel(
         constants as histogram_2d_kernel.
     """
     offsets = (
-        tl.program_id(0) * BLOCK_SIZE
+        tl.program_id(0).to(tl.int64) * BLOCK_SIZE
         + tl.arange(0, BLOCK_SIZE)
     )
     mask = offsets < NGRID
