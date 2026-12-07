@@ -83,16 +83,27 @@ analysed cell inside that guarantee, both reported in `NAME.summary`:
   <= 2.0, verified-clean ones at >= 3.1, so healthy cells never replicate.
 * **rule 2b (after the first pass):** the LCD is trustworthy only while every
   width covers it; if `LCD * lcd_margin` (default 1.1) exceeds an axis, that
-  cell is replicated by the per-axis minimum and the pipeline reruns, bounded
-  to 3 rounds and 64 cells — a capped structure reports the last valid cell
-  with an `lcd-supercell warning` note (its LCD is then a lower bound).
+  cell is replicated by the per-axis minimum and the pipeline reruns -- within
+  a growth budget of `max_supercell_cells` total cells (default 8), and
+  bounded to 3 rounds and an absolute 64 cells. A strongly skewed open
+  framework can demand 4x4x4 = 64 copies just to trust a 17.5 A LCD -- a 64x
+  lattice that exhausts ordinary GPUs -- so growth beyond the budget is
+  skipped by default and the summary reports the analysed cell with a loud
+  `lcd-supercell warning` note: the LCD is then a lower bound and the
+  probe-volume figures carry minimum-image distortion (measured on the
+  material of *Very large lattices* at 0.2 A: PLD 16.78 vs 16.86 A when
+  uncapped, but He-accessible volume 0.212 vs 0.058 cm^3/g -- suspect, not
+  just imprecise). Lift the budget with `--max-supercell-cells N` (the valid
+  size is named in the warning); `0` lifts it to the absolute bound.
 
 ```
   auto-supercell   : 2x2x2 (min width 7.36 < threshold T 8.47 A)
   lcd-supercell    : 4x4x4 (LCD 10.02 A needs widths >= 11.0 A)
+  lcd-supercell warning : LCD 17.53 A would need 4x4x4; growth capped at 8 cells (...)
 ```
 
-`kappa_mi` and `lcd_margin` are settings keys (see `--init-config`).
+`kappa_mi`, `lcd_margin` and `max_supercell_cells` are settings keys (see
+`--init-config`).
 
 ### Very large lattices (open or strongly skewed structures)
 
@@ -100,7 +111,11 @@ The validity rules replicate the cell so every stage measures distances
 exactly; a material with a very large LCD in a skewed cell (e.g. a
 26.6 A rhombohedron of 3926 A^3, LCD 17.5 A, minimum interplanar
 width 6.4 A)
-ends up on 4x4x4 = 64 copies before analysis even starts. Cost scales
+ends up on 4x4x4 = 64 copies before analysis even starts. Since v1.4 the
+default growth budget (8 cells) stops rule 2b short of that: the structure
+analyses at the rule-2a size (2x2x2 here) in seconds with an
+`lcd-supercell warning` naming the valid size; add `--max-supercell-cells 64`
+when you need the exact figures. Cost scales
 as spacing^-3 -- and on open frameworks (>50 % geometric void) the
 connectivity bond list and the PLD winding working set add roughly
 8 + 45 bytes per bond (bonds ~ 2-3 points) on top of the lattice.

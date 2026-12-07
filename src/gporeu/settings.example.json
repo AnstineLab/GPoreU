@@ -7,7 +7,9 @@
 
   "grid_spacing": 0.4,
   "auto_supercell": true,
-  "_auto_supercell": "cell validity, two rules. 2a: replicate lattice axes whose perpendicular width is below kappa_mi*(nitrogen probe radius 1.82 + max(sigma_atom)/2) before analysis, so minimum-image distances are faithful everywhere a probe reaches (per-axis count ceil(T/width)). 2b: if the computed LCD exceeds the used cell's trust range (margin lcd_margin), replicate the deficient axes and rerun, bounded to 3 rounds / 64 cells. Set false to keep the input cell exactly as given.",
+  "_auto_supercell": "cell validity, two rules. 2a: replicate lattice axes whose perpendicular width is below kappa_mi*(nitrogen probe radius 1.82 + max(sigma_atom)/2) before analysis, so minimum-image distances are faithful everywhere a probe reaches (per-axis count ceil(T/width)). 2b: if the computed LCD exceeds the used cell's trust range (margin lcd_margin), replicate the deficient axes and rerun, within the max_supercell_cells budget, bounded to 3 rounds / 64 cells. Set false to keep the input cell exactly as given.",
+  "max_supercell_cells": 8,
+  "_max_supercell_cells": "rule-2b growth budget: the LCD-driven replication never analyses more than this many cells (the absolute bound is 64). A skewed large-pore cell can demand e.g. 4x4x4 = 64 cells purely to trust its LCD -- a 64x lattice that exhausts ordinary GPUs. Growth beyond the budget is skipped and reported as a warning (the LCD is then a lower bound and probe-volume figures are suspect). Raised to 64 per run with --max-supercell-cells 64; 0 lifts the budget to the absolute bound.",
   "kappa_mi": 2.4,
   "_kappa_mi": "rule-2a margin constant: factor 2 (minimum image is exact only below half a cell width, while the FFV consumes a full probe reach) plus 20%; measured-broken cells sit at width/reach <= 2.0, verified-clean ones at >= 3.1.",
   "lcd_margin": 1.1,

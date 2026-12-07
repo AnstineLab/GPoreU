@@ -320,6 +320,7 @@ DEFAULT_CONFIG = {
     'methods': DEFAULT_METHODS,
     'grid_spacing': 0.4,
     'auto_supercell': True,
+    'max_supercell_cells': 8,        # rule-2b growth budget (0 = absolute 64)
     'kappa_mi': 2.4,                 # minimum-image validity margin (spec v2)
     'lcd_margin': 1.1,               # LCD iteration margin (spec v2 §2b)
     'seed': 0,
@@ -377,7 +378,8 @@ PROBE_KEYS = {                     # config name -> data dict key
 # ---------------------------------------------------------------------------
 
 MAX_LCD_ROUNDS = 3                 # spec v2 §2b: replicate-and-rerun bound
-MAX_LCD_CELLS = 64                 # hard bound on the final replicate product
+MAX_LCD_CELLS = 64                 # absolute bound on the final replicate product
+DEFAULT_SUPERCELL_CAP = 8          # default --max-supercell-cells for rule 2b
 
 
 def _lcd_next_replicate(widths0, lcd, margin, current):
@@ -460,17 +462,25 @@ def run_one(cif_path, cfg, verbose=False):
         Rule 2a (cell validity before preparation) lives in prepare_input;
         here it is followed by rule 2b: if the computed LCD exceeds the
         cell's own minimum-image trust range, the cell is replicated and
-        the pipeline rerun, bounded to MAX_LCD_ROUNDS rounds of growth with
-        at most MAX_LCD_CELLS cells. ``--no-auto-supercell`` disables both.
+        the pipeline rerun, bounded to MAX_LCD_ROUNDS rounds of growth and
+        to ``max_supercell_cells`` total cells (default 8; 0 restores the
+        absolute MAX_LCD_CELLS bound). Rule-2b growth of a few extra cells
+        stays affordable anywhere, while a skewed big-pore cell demanding
+        4x4x4 would multiply the lattice 64-fold and exhaust ordinary
+        GPUs -- such growth is skipped by default and said so in the
+        summary. ``--no-auto-supercell`` disables both rules.
 
         Returns (data, steps, why, timings): the populated pipeline dict,
         the executed step order, the per-step dependency explanation, and
         per-step wall times in seconds (the final pass). A run whose growth
-        hit the caps carries
+        hit a cap carries
         ``data['lcd_supercell_warning']`` (shown in the summary) and its
-        LCD is a lower bound.
+        LCD is a lower bound at the size used.
     """
 
+    cap = int(cfg.get('max_supercell_cells', DEFAULT_SUPERCELL_CAP))
+    if cap <= 0:
+        cap = MAX_LCD_CELLS
     forced = None
     for round_i in range(MAX_LCD_ROUNDS + 1):
         data, steps, why, timings = _execute(cif_path, cfg, forced,
@@ -482,17 +492,24 @@ def run_one(cif_path, cfg, verbose=False):
                                   tuple(data['replicate']))
         if nxt is None:
             break                      # satisfied (or unusable LCD value)
-        if (nxt[0] * nxt[1] * nxt[2] > MAX_LCD_CELLS
-                or round_i == MAX_LCD_ROUNDS):
+        prod = nxt[0] * nxt[1] * nxt[2]
+        if prod > MAX_LCD_CELLS:
+            why_stop = f'exceeds the absolute bound ({MAX_LCD_CELLS} cells)'
+        elif prod > cap:
+            why_stop = (f'capped at {cap} cells (--max-supercell-cells; '
+                        f'{prod} would be the valid size)')
+        elif round_i == MAX_LCD_ROUNDS:
+            why_stop = f'{MAX_LCD_ROUNDS} rounds'
+        else:
+            why_stop = None
+        if why_stop is not None:
             held = tuple(int(n) for n in data['replicate'])
-            why_stop = (f'product cap {MAX_LCD_CELLS} cells'
-                        if nxt[0] * nxt[1] * nxt[2] > MAX_LCD_CELLS
-                        else f'{MAX_LCD_ROUNDS} rounds')
             data['lcd_supercell_warning'] = (
                 f'LCD {float(data["lcd"]):.2f} A would need '
-                f'{nxt[0]}x{nxt[1]}x{nxt[2]}; replication stopped at '
-                f'{held[0]}x{held[1]}x{held[2]} ({why_stop}), reported '
-                'LCD is a lower bound')
+                f'{nxt[0]}x{nxt[1]}x{nxt[2]}; growth {why_stop}, analysis '
+                f'runs at {held[0]}x{held[1]}x{held[2]} -- reported LCD '
+                'is a lower bound and probe-volume figures are suspect '
+                'at this size')
             break
         forced = nxt                   # totals; prepare composes by max
     if forced is not None and forced != tuple(data['auto_replicate']):
@@ -950,6 +967,14 @@ def main(argv=None):
                    action='store_false', default=None,
                    help='keep the input cell exactly as given: skip the '
                         'cell-validity supercell rules 2a/2b (see README)')
+    g.add_argument('--max-supercell-cells', dest='max_supercell_cells',
+                   type=int, default=None, metavar='N',
+                   help='budget for LCD-driven (rule 2b) cell growth: never '
+                        'analyse more than N cells (default 8). A skewed '
+                        'large-pore cell may demand e.g. 4x4x4=64 cells; '
+                        'growth beyond the budget is skipped with a warning '
+                        'and the LCD is then a lower bound. 0 lifts the '
+                        'budget to the absolute bound (64)')
 
     g = ap.add_argument_group('2D CH4 energy histogram')
     g.add_argument('--hist-ebins', dest='hist_ebounds', default=None,
@@ -1042,6 +1067,8 @@ def main(argv=None):
             cfg['hist'][_key] = _parsed
     if args.auto_supercell is False:
         cfg['auto_supercell'] = False
+    if args.max_supercell_cells is not None:
+        cfg['max_supercell_cells'] = max(0, int(args.max_supercell_cells))
     if args.save_grids:
         cfg['output']['save_grids'] = True
     if args.save_xyz:
